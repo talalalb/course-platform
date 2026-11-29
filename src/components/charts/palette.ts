@@ -67,8 +67,16 @@ export const SERIES = {
   passed: STATUS_META.passed.color,
 } as const;
 
-/** One-hue ordinal ramp, light → dark (validated with --ordinal). Use for ordered buckets such as waiting time. */
+/** One-hue ordinal ramp, light → dark (validated with --ordinal). For ordered buckets that are not about a work state. */
 export const BLUE_RAMP = ['#84b9f3', '#519ced', '#257de0', '#1757ac'] as const;
+
+/**
+ * Waiting time of work that waits for the supervisor: the "pending" yellow getting darker the longer it waits
+ * (index 0 = under a day … index 3 = a week or more). Blue would read as "reviewed" here.
+ * Validated with --ordinal on white: one hue (spread 3°), lightness monotone, every step gap ≥ 0.06,
+ * light end 2.05:1 against the surface. Always shown with its label and count.
+ */
+export const PENDING_RAMP = ['#f2a600', '#c98500', '#9a6400', '#6b4500'] as const;
 
 /** Good / bad colours for deltas and alerts. Always shown with an arrow or icon and a label, never alone. */
 export const SIGNAL = {

@@ -6,7 +6,7 @@
  * current memberships of active students, published assignments only, and for a supervisor only the
  * groups they supervise. The text of notes is never selected.
  *
- * The SQL is written by hand with explicit table aliases (gs, u, g, a, s, sa, e), like `metrics.ts`.
+ * The SQL is written by hand with explicit table aliases (gs, u, g, c, a, s, sa, e), like `metrics.ts`.
  */
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@/lib/db';
@@ -125,13 +125,21 @@ export function breakdownByGroup(rows: PairRow[], now: Date = new Date()): Group
     .sort((a, b) => byText(a.courseTitle, b.courseTitle) || byText(a.label, b.label));
 }
 
+/**
+ * Attempts a passed thread needed: those uploaded up to the pass. Attempts that arrive later on a thread
+ * staff reopened are revisions of passed work and are not counted.
+ */
+function attemptsUntilPass(row: PairRow): number {
+  return Math.max(1, row.passedAttempts ?? row.attempts);
+}
+
 export function breakdownByAssignment(rows: PairRow[], now: Date = new Date()): AssignmentBreakdown[] {
   const withAssignment = rows.filter((r) => r.assignmentId !== null && r.dueAt !== null);
   return [...groupBy(withAssignment, (r) => r.assignmentId as string).values()]
     .map((list) => {
       const first = list[0];
       const dueAt = first.dueAt as Date;
-      const passedAttempts = list.filter((r) => r.isPassed && r.attempts > 0).map((r) => r.attempts);
+      const passedAttempts = list.filter((r) => r.isPassed && r.attempts > 0).map(attemptsUntilPass);
       return {
         ...breakdownOf(first.assignmentId as string, first.assignmentTitle ?? '', first.courseTitle, list, now),
         assignmentId: first.assignmentId as string,
@@ -208,21 +216,24 @@ export function attemptsToPass(rows: PairRow[]): Bucket[] {
   const buckets: Bucket[] = ['1', '2', '3', '4', '5+'].map((key) => ({ key, label: key, count: 0 }));
   for (const r of rows) {
     if (r.assignmentId === null || !r.isPassed || r.attempts < 1) continue;
-    buckets[Math.min(r.attempts, 5) - 1].count += 1;
+    buckets[Math.min(attemptsUntilPass(r), 5) - 1].count += 1;
   }
   return buckets;
 }
 
 const GRADE_BUCKETS: { key: string; label: string; from: number }[] = [
-  { key: 'lt50', label: 'أقل من 50%', from: -Infinity },
-  { key: '50', label: '50–59%', from: 50 },
-  { key: '60', label: '60–69%', from: 60 },
-  { key: '70', label: '70–79%', from: 70 },
-  { key: '80', label: '80–89%', from: 80 },
-  { key: '90', label: '90–100%', from: 90 },
+  { key: 'lt50', label: 'أقل من 50', from: -Infinity },
+  { key: '50', label: '50–59', from: 50 },
+  { key: '60', label: '60–69', from: 60 },
+  { key: '70', label: '70–79', from: 70 },
+  { key: '80', label: '80–89', from: 80 },
+  { key: '90', label: '90–100', from: 90 },
 ];
 
-/** Graded work by grade / max score. Empty when nothing is graded. */
+/**
+ * Graded work by grade / max score in percent. Empty when nothing is graded. The labels carry no percent
+ * sign (a sign next to a range flips its direction in right-to-left text); the chart names the unit.
+ */
 export function gradeDistribution(rows: PairRow[]): Bucket[] {
   const buckets: Bucket[] = GRADE_BUCKETS.map(({ key, label }) => ({ key, label, count: 0 }));
   let graded = 0;
@@ -269,6 +280,23 @@ export function trendOf(days: DayActivity[], pick: 'attempts' | 'responses', spa
   const current = sum(days.slice(-size));
   const previous = sum(days.slice(-2 * size, -size));
   return { current, previous, changePct: previous === 0 ? null : ((current - previous) / previous) * 100 };
+}
+
+/** Sums several daily series day by day (they cover the same days); ordered by day ascending, [] for no series. */
+export function mergeActivity(series: DayActivity[][]): DayActivity[] {
+  const byDay = new Map<string, DayActivity>();
+  for (const list of series) {
+    for (const d of list) {
+      const entry = byDay.get(d.day);
+      if (entry) {
+        entry.attempts += d.attempts;
+        entry.responses += d.responses;
+      } else {
+        byDay.set(d.day, { day: d.day, attempts: d.attempts, responses: d.responses });
+      }
+    }
+  }
+  return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -404,6 +432,33 @@ export async function loadActivityByCourse(scope: Scope, days = 30, now: Date = 
   return out;
 }
 
+/**
+ * Attempts of the last `spanDays` × 24 hours against the same length of time just before: current counts
+ * the attempts uploaded in (now - span, now], previous those in (now - 2 × span, now - span]. Both windows
+ * have the same length whatever the hour, unlike a sum of calendar days whose last day is still running.
+ */
+export async function loadAttemptTrend(
+  scope: Scope,
+  filters: InsightFilters = {},
+  now: Date = new Date(),
+  spanDays = 7,
+): Promise<Trend> {
+  const spanMs = spanDays * DAY_MS;
+  const nowTs = sql`${now.toISOString()}::timestamptz`;
+  const middleTs = sql`${new Date(now.getTime() - spanMs).toISOString()}::timestamptz`;
+  const fromTs = sql`${new Date(now.getTime() - 2 * spanMs).toISOString()}::timestamptz`;
+  const result = await db.execute<{ current: number; previous: number }>(sql`
+    SELECT (count(*) FILTER (WHERE sa.submitted_at > ${middleTs}))::int AS current,
+           (count(*) FILTER (WHERE sa.submitted_at <= ${middleTs}))::int AS previous
+    FROM ${MEMBERS}${THREADS}
+    JOIN submission_attempts sa ON sa.submission_id = s.id
+    WHERE ${memberWhere(scope, filters)} AND sa.submitted_at > ${fromTs} AND sa.submitted_at <= ${nowTs}
+  `);
+  const current = Number(result.rows[0]?.current ?? 0);
+  const previous = Number(result.rows[0]?.previous ?? 0);
+  return { current, previous, changePct: previous === 0 ? null : ((current - previous) / previous) * 100 };
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Cumulative trajectory
 // ---------------------------------------------------------------------------------------------------
@@ -479,8 +534,11 @@ function median(values: number[]): number | null {
 const statsOf = (hours: number[]): ResponseStats => ({ answered: hours.length, medianHours: median(hours) });
 
 /**
- * Time from each attempt to its answer: the first note to the student or pass on the same thread that
- * comes at or after the attempt and before the thread's next attempt. Unanswered attempts are left out.
+ * Time from each attempt to its answer: the first note to the student or pass that belongs to the attempt.
+ * Notes and passes store the attempt they were given on (`attempt_id`), so a note written about attempt 1
+ * after attempt 2 arrived answers attempt 1 and leaves attempt 2 waiting. Only an event without an attempt
+ * is matched by time: at or after the attempt and before the thread's next attempt.
+ * Unanswered attempts are left out.
  */
 export async function loadResponseTimes(
   scope: Scope,
@@ -503,7 +561,7 @@ export async function loadResponseTimes(
     author_name: string | null;
   }>(sql`
     WITH att AS (
-      SELECT sa.submission_id, sa.submitted_at, gs.group_id,
+      SELECT sa.id AS attempt_id, sa.submission_id, sa.submitted_at, gs.group_id,
              lead(sa.submitted_at) OVER (PARTITION BY sa.submission_id ORDER BY sa.number) AS next_at
       FROM ${MEMBERS}${THREADS}
       JOIN submission_attempts sa ON sa.submission_id = s.id
@@ -516,8 +574,12 @@ export async function loadResponseTimes(
       FROM submission_events e
       WHERE e.submission_id = att.submission_id
         AND e.kind IN ('feedback', 'passed')
-        AND e.created_at >= att.submitted_at
-        AND (att.next_at IS NULL OR e.created_at < att.next_at)
+        AND (
+          e.attempt_id = att.attempt_id
+          OR (e.attempt_id IS NULL
+              AND e.created_at >= att.submitted_at
+              AND (att.next_at IS NULL OR e.created_at < att.next_at))
+        )
         AND e.created_at <= ${nowTs}
       ORDER BY e.created_at, e.id
       LIMIT 1
@@ -579,25 +641,30 @@ export async function loadRecentActivity(scope: Scope, filters: InsightFilters =
     actor_name: string | null;
     assignment_title: string;
     group_name: string;
+    course_title: string;
     submission_id: string;
     attempt_number: number | null;
   }>(sql`
     SELECT x.id, x.at, x.kind, x.student_id, x.student_name, x.actor_name, x.assignment_title, x.group_name,
-           x.submission_id, x.attempt_number
+           x.course_title, x.submission_id, x.attempt_number
     FROM (
       SELECT 'attempt:' || sa.id::text AS id, sa.submitted_at AS at, 'attempt' AS kind,
              u.id AS student_id, u.name AS student_name, NULL::text AS actor_name,
-             a.title AS assignment_title, g.name AS group_name, s.id AS submission_id, sa.number AS attempt_number
+             a.title AS assignment_title, g.name AS group_name, c.title AS course_title,
+             s.id AS submission_id, sa.number AS attempt_number
       FROM ${MEMBERS}
-      JOIN groups g ON g.id = gs.group_id${THREADS}
+      JOIN groups g ON g.id = gs.group_id
+      JOIN courses c ON c.id = gs.course_id${THREADS}
       JOIN submission_attempts sa ON sa.submission_id = s.id
       WHERE ${where}
       UNION ALL
       SELECT 'event:' || e.id::text AS id, e.created_at AS at, e.kind::text AS kind,
              u.id AS student_id, u.name AS student_name, au.name AS actor_name,
-             a.title AS assignment_title, g.name AS group_name, s.id AS submission_id, NULL::int AS attempt_number
+             a.title AS assignment_title, g.name AS group_name, c.title AS course_title,
+             s.id AS submission_id, NULL::int AS attempt_number
       FROM ${MEMBERS}
-      JOIN groups g ON g.id = gs.group_id${THREADS}
+      JOIN groups g ON g.id = gs.group_id
+      JOIN courses c ON c.id = gs.course_id${THREADS}
       JOIN submission_events e ON e.submission_id = s.id
       LEFT JOIN users au ON au.id = e.author_id
       WHERE ${where}
@@ -615,6 +682,7 @@ export async function loadRecentActivity(scope: Scope, filters: InsightFilters =
     actorName: r.actor_name,
     assignmentTitle: r.assignment_title,
     groupName: r.group_name,
+    courseTitle: r.course_title,
     submissionId: r.submission_id,
     attemptNumber: r.attempt_number === null ? null : Number(r.attempt_number),
   }));

@@ -86,6 +86,7 @@ describe('dashboard numbers', () => {
     submittedAt: null,
     reviewedBy: null,
     participation: null,
+    passedAttempts: null,
   };
   const past = new Date('2026-10-01T00:00:00Z');
   const future = new Date('2026-12-01T00:00:00Z');

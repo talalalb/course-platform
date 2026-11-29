@@ -3,7 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { ChartTooltips } from '@/components/charts/ChartTooltips';
 import { StatusLegend } from '@/components/charts/Legend';
 import { Meter } from '@/components/charts/Meter';
-import { SERIES } from '@/components/charts/palette';
+import { INK, SERIES, STATUS_META } from '@/components/charts/palette';
 import { StatusBarList, ThinSegmentedBar, partsFromCounts } from '@/components/charts/SegmentedBar';
 import { Sparkline } from '@/components/charts/Sparkline';
 import { InsightsSummary } from '@/components/insights/InsightsSummary';
@@ -20,6 +20,7 @@ import { getCurrentUser } from '@/lib/auth/current-user';
 import { db } from '@/lib/db';
 import { groupSupervisors, users } from '@/lib/db/schema';
 import { formatDateTime, formatDuration, formatNumber, formatPercent } from '@/lib/format';
+import type { TrajectoryPoint } from '@/lib/insights-types';
 import {
   attemptsToPass,
   breakdownByAssignment,
@@ -28,13 +29,13 @@ import {
   breakdownByStudent,
   buildProgressMap,
   countStatuses,
-  loadActivity,
   loadActivityByCourse,
+  loadAttemptTrend,
   loadRecentActivity,
   loadResponseTimes,
   loadTrajectory,
+  mergeActivity,
   pendingAging,
-  trendOf,
 } from '@/lib/insights';
 import {
   computeStats,
@@ -58,6 +59,8 @@ const ATTENTION_LIMIT = 8;
 const QUEUE_LIMIT = 8;
 /** Up to this many groups, each group's progress map is shown on the home page (more live on the group pages). */
 const MAX_GROUP_MAPS = 3;
+/** A group with more students than this gets a short card instead of its full map on the home page. */
+const MAX_MAP_STUDENTS = 40;
 
 const HEADING_CLASS = 'text-base font-semibold text-gray-900';
 
@@ -95,7 +98,10 @@ function FactLine({ facts, tail, className = '' }: { facts: { label: string; val
         {facts.map((fact) => (
           <li key={fact.label} className={itemClass}>
             {dot}
-            {fact.label}: <span className="font-medium tabular-nums text-gray-900">{fact.value}</span>
+            {fact.label}:{' '}
+            <span className="font-medium tabular-nums text-gray-900">
+              <bdi dir="ltr">{fact.value}</bdi>
+            </span>
           </li>
         ))}
         {tail ? (
@@ -118,18 +124,19 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
   const isAdmin = scope.kind === 'all';
   const now = new Date();
 
-  // Everything is loaded in parallel with one "now". The supervisors' names need the groups in view,
-  // so that query is chained on the pairs instead of waiting for the whole batch.
-  const pairsPromise = loadPairs(scope);
-  const [pairs, activity, activityByCourse, responseTimes, feed, trajectory, supMap] = await Promise.all([
-    pairsPromise,
-    loadActivity(scope, {}, ACTIVITY_DAYS, now),
+  // The pairs come first: they tell which groups are in view. The rest is loaded in parallel with one "now".
+  // The trajectory is shown only for a single group, and the overall activity is the sum of the per-course series.
+  const pairs = await loadPairs(scope);
+  const groupIdsInView = [...new Set(pairs.map((r) => r.groupId))];
+  const [activityByCourse, attemptTrend, responseTimes, feed, trajectory, supMap] = await Promise.all([
     loadActivityByCourse(scope, ACTIVITY_DAYS, now),
+    loadAttemptTrend(scope, {}, now),
     loadResponseTimes(scope, {}, RESPONSE_WINDOW_DAYS, now),
     loadRecentActivity(scope, {}, QUEUE_LIMIT),
-    loadTrajectory(scope, {}, now),
-    pairsPromise.then((rows) => supervisorsByGroup([...new Set(rows.map((r) => r.groupId))])),
+    groupIdsInView.length === 1 ? loadTrajectory(scope, {}, now) : Promise.resolve([] as TrajectoryPoint[]),
+    supervisorsByGroup(groupIdsInView),
   ]);
+  const activity = mergeActivity(Object.values(activityByCourse));
 
   // Every number below is derived from the same pairs, so the sections agree with each other.
   const counts = countStatuses(pairs, now);
@@ -159,42 +166,48 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
     if (hasWork(row) && row.status === 'submitted') queueByCourse.set(row.courseId, (queueByCourse.get(row.courseId) ?? 0) + 1);
   }
 
-  // Supervisor workload (admin view). "Pending" is shared by a group's supervisors;
-  // "reviewed" counts the reviews each supervisor actually saved.
+  // How much the viewer supervises decides the layout: C courses and G groups in view.
+  const courseCount = courseRows.length;
+  const groupCount = groupRows.length;
+
+  // Supervisor workload (admin view). "Pending" is shared by a group's supervisors (a shared group counts for
+  // each of them); "answered" is the number of attempts the supervisor answered in the response window.
+  // Groups without any active supervisor are collected apart so their waiting work does not vanish.
   const supervisorRows = new Map<
     string,
     {
       name: string;
       groups: string[];
-      students: number;
+      studentIds: Set<string>;
       pending: number;
-      reviewed: number;
     }
   >();
+  let unsupervised: { groups: string[]; students: number; pending: number } | null = null;
   if (isAdmin) {
+    const groupLabel = (g: { groupName: string; courseTitle: string }) => (courseCount >= 2 ? `${g.groupName} (${g.courseTitle})` : g.groupName);
+    const studentsOfGroup = new Map<string, Set<string>>();
+    for (const r of pairs) studentsOfGroup.set(r.groupId, (studentsOfGroup.get(r.groupId) ?? new Set<string>()).add(r.studentId));
+    const orphanGroups: typeof groupSummaries = [];
     for (const g of groupSummaries) {
-      for (const s of supMap.get(g.groupId) ?? []) {
-        const row = supervisorRows.get(s.id) ?? {
-          name: s.name,
-          groups: [],
-          students: 0,
-          pending: 0,
-          reviewed: 0,
-        };
-        row.groups.push(g.groupName);
-        row.students += g.students;
+      const supervisors = supMap.get(g.groupId) ?? [];
+      if (supervisors.length === 0 && g.pending > 0) orphanGroups.push(g);
+      for (const s of supervisors) {
+        const row = supervisorRows.get(s.id) ?? { name: s.name, groups: [], studentIds: new Set<string>(), pending: 0 };
+        row.groups.push(groupLabel(g));
+        for (const id of studentsOfGroup.get(g.groupId) ?? []) row.studentIds.add(id);
         row.pending += g.pending;
         supervisorRows.set(s.id, row);
       }
     }
-    for (const p of pairs) {
-      if (p.attempts > 0 && p.status === 'reviewed' && p.reviewedBy) {
-        const row = supervisorRows.get(p.reviewedBy);
-        if (row) row.reviewed += 1;
-      }
+    if (orphanGroups.length > 0) {
+      unsupervised = {
+        groups: orphanGroups.map(groupLabel),
+        students: new Set(orphanGroups.flatMap((g) => [...(studentsOfGroup.get(g.groupId) ?? [])])).size,
+        pending: orphanGroups.reduce((sum, g) => sum + g.pending, 0),
+      };
     }
   }
-  const maxSupervisorPending = Math.max(0, ...[...supervisorRows.values()].map((s) => s.pending));
+  const maxSupervisorPending = Math.max(0, unsupervised?.pending ?? 0, ...[...supervisorRows.values()].map((s) => s.pending));
 
   const studentCount = new Set(pairs.map((r) => r.studentId)).size;
   const scopeFacts = isAdmin
@@ -214,9 +227,29 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
   const passedWithAttempts = attemptBuckets.reduce((sum, b) => sum + b.count, 0);
   const firstTryShare = passedWithAttempts > 0 ? (attemptBuckets[0].count / passedWithAttempts) * 100 : null;
 
-  // How much the viewer supervises decides the layout: C courses and G groups in view.
-  const courseCount = courseRows.length;
-  const groupCount = groupRows.length;
+  // Waiting work with its small meter: yellow like every "pending" mark, on a grey track.
+  const pendingCell = (count: number, who: string) => (
+    <div className="flex items-center gap-2">
+      <span className="w-5 shrink-0 tabular-nums text-gray-900">{formatNumber(count, 0)}</span>
+      <div className="w-12 shrink-0">
+        <Meter
+          value={maxSupervisorPending > 0 ? (count / maxSupervisorPending) * 100 : 0}
+          color={STATUS_META.pending.color}
+          track={INK.grid}
+          label={`بانتظار المراجعة لدى ${who}: ${formatNumber(count, 0)}`}
+        />
+      </div>
+    </div>
+  );
+
+  // One group per line, so a long "group (course)" label wraps as a whole instead of word by word.
+  const groupsCell = (labels: string[]) => (
+    <div className="min-w-[7rem] space-y-1">
+      {labels.map((label) => (
+        <div key={label}>{label}</div>
+      ))}
+    </div>
+  );
 
   const toolsRow = (
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -260,7 +293,7 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
           counts={counts}
           queue={queue}
           queueNote={reopened > 0 ? `منها ${formatNumber(reopened, 0)} لحلول مجتازة أُعيد فتحها` : undefined}
-          attempts={trendOf(activity, 'attempts', 7)}
+          attempts={attemptTrend}
           activity={activity}
           response={responseTimes}
           facts={[
@@ -279,24 +312,34 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
         {/* 1b) Progress maps: one per group while the viewer has only a few groups */}
         {groupCount <= MAX_GROUP_MAPS ? (
           <div className="space-y-6">
-            {groupRows.map((g) => (
-              <ProgressMapCard
-                key={g.groupId}
-                title={
-                  <>
-                    <Link className="link" href={'/staff/groups/' + g.groupId}>
-                      {'خريطة التقدّم — ' + g.label}
-                    </Link>
-                    {courseCount >= 2 ? <span className="font-normal text-gray-600">{' · ' + g.courseTitle}</span> : null}
-                  </>
-                }
-                data={buildProgressMap(
-                  pairs.filter((r) => r.groupId === g.groupId),
-                  now,
-                )}
-                counts={g.counts}
-              />
-            ))}
+            {groupRows.map((g) =>
+              g.students > MAX_MAP_STUDENTS ? (
+                <div key={g.groupId} className="card p-4">
+                  <Link className="link" href={'/staff/groups/' + g.groupId}>
+                    {g.label}
+                  </Link>
+                  <p className="mt-1 text-sm text-gray-600">مجموعة كبيرة — افتح صفحة المجموعة لرؤية خريطة التقدّم كاملة.</p>
+                </div>
+              ) : (
+                <ProgressMapCard
+                  key={g.groupId}
+                  title={
+                    <>
+                      <Link className="link" href={'/staff/groups/' + g.groupId}>
+                        {'خريطة التقدّم — ' + g.label}
+                      </Link>
+                      {courseCount >= 2 ? <span className="font-normal text-gray-600">{' · ' + g.courseTitle}</span> : null}
+                    </>
+                  }
+                  data={buildProgressMap(
+                    pairs.filter((r) => r.groupId === g.groupId),
+                    now,
+                  )}
+                  counts={g.counts}
+                  courseId={g.courseId}
+                />
+              ),
+            )}
           </div>
         ) : null}
 
@@ -349,10 +392,10 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
                           width={96}
                           height={28}
                           accent={SERIES.attempts}
-                          ariaLabel={`المحاولات اليومية في ${course.label} خلال آخر 30 يوماً، والأيام السبعة الأخيرة مميّزة`}
+                          ariaLabel={`المحاولات اليومية في ${course.label} خلال آخر 30 يومًا، والأيام السبعة الأخيرة مميّزة`}
                         />
                         <span>
-                          محاولات آخر 30 يوماً:{' '}
+                          محاولات آخر 30 يومًا:{' '}
                           <span className="font-medium tabular-nums text-gray-900">{formatNumber(attemptsTotal, 0)}</span>
                         </span>
                       </div>
@@ -400,16 +443,18 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
         <div className="grid gap-6 lg:grid-cols-3">
           {/* The inner grid stretches the card to the height of its neighbour. */}
           <div className="grid lg:col-span-2">
-            <ReviewQueueCard items={pending} now={now} limit={QUEUE_LIMIT} />
+            <ReviewQueueCard items={pending} now={now} limit={QUEUE_LIMIT} showCourse={courseCount >= 2} />
           </div>
-          <FeedCard items={feed} now={now} />
+          <FeedCard items={feed} now={now} showCourse={courseCount >= 2} />
         </div>
 
         {/* 5) Students who need attention + supervisors (admin) or attempts to pass (supervisor) */}
         <div className="grid gap-6 lg:grid-cols-2">
           <Card title="طلاب يحتاجون متابعة">
             {attention.length === 0 ? (
-              <EmptyState>لا يوجد طلاب متأخرون أو بمتوسط أقل من 60%.</EmptyState>
+              <EmptyState>
+                لا يوجد طلاب متأخرون أو بمتوسط أقل من <bdi dir="ltr">60%</bdi>.
+              </EmptyState>
             ) : (
               <>
                 <StatusBarList
@@ -417,11 +462,11 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
                     const key = studentKey(s.studentId, s.courseId);
                     const breakdown = breakdownOfStudent.get(key);
                     const reason =
-                      s.missing > 0 ? `لم يُسلَّم: ${formatNumber(s.missing, 0)}` : `متوسط الدرجات: ${formatPercent(s.averageGrade)}`;
+                      s.missing > 0 ? `لم يُسلَّم: ${formatNumber(s.missing, 0)}` : `متوسط الدرجات: \u2066${formatPercent(s.averageGrade)}\u2069`;
                     return {
                       key,
                       label: s.studentName,
-                      sublabel: `${s.groupName} · ${reason}`,
+                      sublabel: courseCount >= 2 ? `${s.groupName} · ${s.courseTitle} · ${reason}` : `${s.groupName} · ${reason}`,
                       href: studentHref(s.studentId, s.courseId),
                       counts: breakdown?.counts ?? countStatuses([], now),
                       figure: formatPercent(breakdown?.passRate ?? null),
@@ -441,7 +486,7 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
           {isAdmin ? (
             <div className="space-y-6">
               <Card title="المشرفون">
-                {supervisorRows.size === 0 ? (
+                {supervisorRows.size === 0 && !unsupervised ? (
                   <EmptyState>لم يُربط أي مشرف بمجموعة بعد.</EmptyState>
                 ) : (
                   <>
@@ -452,36 +497,39 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
                             <th>المشرف</th>
                             <th>المجموعات</th>
                             <th>الطلاب</th>
-                            <th>بانتظار المراجعة</th>
-                            <th>راجعها</th>
-                            <th>زمن الرد المعتاد</th>
+                            <th className="whitespace-normal!">بانتظار المراجعة</th>
+                            <th className="whitespace-normal!">{`ردّ عليها (${RESPONSE_WINDOW_DAYS} يومًا)`}</th>
+                            <th className="whitespace-normal!">زمن الرد المعتاد</th>
                           </tr>
                         </thead>
                         <tbody>
                           {[...supervisorRows.entries()].map(([id, s]) => (
                             <tr key={id}>
                               <td className="whitespace-nowrap font-medium text-gray-900">{s.name}</td>
-                              <td className="text-xs">{s.groups.join('، ')}</td>
-                              <td className="tabular-nums">{formatNumber(s.students, 0)}</td>
-                              <td>
-                                <div className="flex items-center gap-2">
-                                  <span className="w-5 shrink-0 tabular-nums text-gray-900">{formatNumber(s.pending, 0)}</span>
-                                  <div className="w-16 shrink-0">
-                                    <Meter
-                                      value={maxSupervisorPending > 0 ? (s.pending / maxSupervisorPending) * 100 : 0}
-                                      label={`بانتظار المراجعة لدى ${s.name}: ${formatNumber(s.pending, 0)}`}
-                                    />
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="tabular-nums">{formatNumber(s.reviewed, 0)}</td>
+                              <td className="text-xs">{groupsCell(s.groups)}</td>
+                              <td className="tabular-nums">{formatNumber(s.studentIds.size, 0)}</td>
+                              <td>{pendingCell(s.pending, s.name)}</td>
+                              <td className="tabular-nums">{formatNumber(responseTimes.byResponder[id]?.answered ?? 0, 0)}</td>
                               <td className="whitespace-nowrap">{formatDuration(responseTimes.byResponder[id]?.medianHours)}</td>
                             </tr>
                           ))}
+                          {unsupervised ? (
+                            <tr>
+                              <td className="whitespace-nowrap font-medium text-gray-900">بدون مشرف</td>
+                              <td className="text-xs">{groupsCell(unsupervised.groups)}</td>
+                              <td className="tabular-nums">{formatNumber(unsupervised.students, 0)}</td>
+                              <td>{pendingCell(unsupervised.pending, 'مجموعات بلا مشرف')}</td>
+                              <td>—</td>
+                              <td>—</td>
+                            </tr>
+                          ) : null}
                         </tbody>
                       </table>
                     </TableWrap>
-                    <p className="mt-3 text-xs text-gray-500">زمن الرد: الوسيط بين رفع المحاولة وأول ردّ خلال آخر 30 يوماً</p>
+                    <p className="mt-3 text-xs text-gray-500">
+                      زمن الرد: الوسيط بين رفع المحاولة وأول ردّ خلال آخر {RESPONSE_WINDOW_DAYS} يومًا
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500">ما ينتظر في مجموعة يشرف عليها أكثر من مشرف يُحسب لكل منهم.</p>
                   </>
                 )}
               </Card>
@@ -522,7 +570,7 @@ export async function PerformanceDashboard({ scope }: { scope: Scope }) {
                         {formatDateTime(a.dueAt)}
                         {a.dueAt > now ? (
                           <div>
-                            <Badge tone="blue">مفتوح</Badge>
+                            <Badge tone="gray">مفتوح</Badge>
                           </div>
                         ) : null}
                       </td>

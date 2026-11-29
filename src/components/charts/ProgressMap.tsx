@@ -120,7 +120,16 @@ function UpcomingTag() {
 const STICKY_HEAD = 'sticky start-0 z-10 border-e bg-white';
 
 /** The progress matrix: one row per student, one column per assignment (the first assignment is right-most). */
-export function ProgressMap({ data, emptyText = 'لا يوجد طلاب بعد' }: { data: ProgressMapData; emptyText?: string }) {
+export function ProgressMap({
+  data,
+  emptyText = 'لا يوجد طلاب بعد',
+  courseId,
+}: {
+  data: ProgressMapData;
+  emptyText?: string;
+  /** When given, student links open the student page on this course. */
+  courseId?: string;
+}) {
   const { assignments, rows } = data;
   if (assignments.length === 0) {
     return <p className="py-6 text-center text-sm text-gray-600">لا توجد واجبات منشورة بعد</p>;
@@ -133,13 +142,13 @@ export function ProgressMap({ data, emptyText = 'لا يوجد طلاب بعد' 
   const passedAll = rows.reduce((s, r) => s + r.counts.passed, 0);
   const baseAll = rows.reduce((s, r) => s + r.counts.total - r.counts.upcoming, 0);
   const overall = baseAll > 0 ? (passedAll / baseAll) * 100 : null;
-  const summary = `خريطة التقدم: ${rows.length} طالب و${assignments.length} واجب، نسبة الاجتياز الإجمالية ${formatPercent(overall)}`;
+  const summary = `خريطة التقدّم — الطلاب: ${rows.length}، الواجبات: ${assignments.length}، نسبة الاجتياز الإجمالية: ${formatPercent(overall)}`;
 
   return (
-    <figure className="m-0" aria-label={summary}>
+    <figure className="m-0" aria-label={summary} data-chart="progress-map">
       <div
         role="region"
-        aria-label="جدول تقدم الطلاب"
+        aria-label="جدول تقدّم الطلاب"
         tabIndex={0}
         className={`overflow-x-auto rounded-md ${FOCUS_RING}`}
       >
@@ -194,7 +203,7 @@ export function ProgressMap({ data, emptyText = 'لا يوجد طلاب بعد' 
                   style={{ borderColor: INK.grid }}
                 >
                   <a
-                    href={'/staff/students/' + row.studentId}
+                    href={'/staff/students/' + row.studentId + (courseId ? '?course=' + courseId : '')}
                     title={row.studentName}
                     className={`block max-w-[7rem] truncate rounded text-gray-900 hover:underline sm:max-w-40 ${FOCUS_RING}`}
                   >

@@ -5,7 +5,7 @@ import { ActivityFeed } from '@/components/charts/ActivityFeed';
 import { ChartFrame } from '@/components/charts/ChartFrame';
 import { ColumnChart } from '@/components/charts/ColumnChart';
 import { SeriesLegend, StatusLegend } from '@/components/charts/Legend';
-import { BLUE_RAMP, SERIES } from '@/components/charts/palette';
+import { PENDING_RAMP, SERIES } from '@/components/charts/palette';
 import { ProgressMap } from '@/components/charts/ProgressMap';
 import { TrajectoryChart } from '@/components/charts/TrajectoryChart';
 import { Badge, Card, EmptyState, TableWrap } from '@/components/ui';
@@ -27,12 +27,15 @@ export function ReviewQueueCard({
   now,
   limit = 10,
   showGroup = true,
+  showCourse = false,
   title = 'بانتظار المراجعة',
 }: {
   items: PendingItem[];
   now: Date;
   limit?: number;
   showGroup?: boolean;
+  /** Show the course title under the group name (only with `showGroup`). */
+  showCourse?: boolean;
   title?: string;
 }) {
   return (
@@ -59,12 +62,24 @@ export function ReviewQueueCard({
                   return (
                     <tr key={p.submissionId}>
                       <td>
-                        <Link className="link" href={'/staff/students/' + p.studentId}>
+                        <Link
+                          className="link whitespace-nowrap"
+                          href={'/staff/students/' + p.studentId + '?course=' + p.courseId}
+                        >
                           {p.studentName}
                         </Link>
                       </td>
-                      {showGroup ? <td className="text-xs">{p.groupName}</td> : null}
-                      <td>{p.assignmentTitle}</td>
+                      {showGroup ? (
+                        <td className="text-xs whitespace-nowrap">
+                          <div>{p.groupName}</div>
+                          {showCourse ? <div className="text-xs text-gray-500">{p.courseTitle}</div> : null}
+                        </td>
+                      ) : null}
+                      <td className="min-w-[11rem]">
+                        <Link className="link" href={'/staff/submissions/' + p.submissionId}>
+                          {p.assignmentTitle}
+                        </Link>
+                      </td>
                       <td>{formatNumber(p.attempts)}</td>
                       <td>
                         <div className="flex items-start gap-2">
@@ -72,11 +87,11 @@ export function ReviewQueueCard({
                             <span
                               aria-hidden="true"
                               className="mt-1.5 size-2.5 shrink-0 rounded-[3px]"
-                              style={{ backgroundColor: BLUE_RAMP[waitStep(hours)] }}
+                              style={{ backgroundColor: PENDING_RAMP[waitStep(hours)] }}
                             />
                           ) : null}
                           <div>
-                            <div className="whitespace-nowrap text-gray-900">{formatDuration(hours)}</div>
+                            <div className="whitespace-nowrap text-gray-900">{formatDuration(hours, { floor: true })}</div>
                             <div className="whitespace-nowrap text-xs text-gray-500">{formatDateTime(p.submittedAt)}</div>
                             {p.isLate ? (
                               <div className="mt-1">
@@ -121,7 +136,7 @@ export function ActivityPulseCard({
   return (
     <Card title={title}>
       <ChartFrame
-        subtitle={subtitle ?? 'آخر 30 يوماً: محاولات الطلاب فوق الخط وردود المشرفين تحته، وعطلة نهاية الأسبوع مظللة'}
+        subtitle={subtitle ?? 'آخر 30 يومًا: محاولات الطلاب فوق الخط وردود المشرفين تحته، وعطلة نهاية الأسبوع مظللة'}
         legend={
           <SeriesLegend
             items={[
@@ -216,10 +231,21 @@ export function DistributionCard({
 }
 
 /** The latest activity feed inside a card. */
-export function FeedCard({ items, now, title = 'آخر النشاط' }: { items: ActivityItem[]; now: Date; title?: string }) {
+export function FeedCard({
+  items,
+  now,
+  title = 'آخر النشاط',
+  showCourse = false,
+}: {
+  items: ActivityItem[];
+  now: Date;
+  title?: string;
+  /** Name the course next to the group of every item. */
+  showCourse?: boolean;
+}) {
   return (
     <Card title={title}>
-      <ActivityFeed items={items} now={now} />
+      <ActivityFeed items={items} now={now} showCourse={showCourse} />
     </Card>
   );
 }
@@ -233,17 +259,19 @@ export function ProgressMapCard({
   counts,
   title = 'خريطة التقدّم',
   actions,
+  courseId,
 }: {
   data: ProgressMapData;
   counts: StatusCounts;
   title?: ReactNode;
   actions?: ReactNode;
+  courseId?: string;
 }) {
   return (
     <Card title={title} actions={actions}>
       <div className="flex flex-wrap gap-6">
         <div className="min-w-0 max-w-full">
-          <ProgressMap data={data} />
+          <ProgressMap data={data} courseId={courseId} />
         </div>
         <aside className="min-w-[15rem] flex-1 space-y-3">
           <h3 className="text-sm font-semibold text-gray-900">مفتاح الخريطة</h3>

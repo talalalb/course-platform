@@ -10,7 +10,7 @@
     "detail": "status 307, 5893 bytes"
   },
   {
-    "name": "anonymous /admin/groups/495dff4d-26f5-442b-aa6d-7a89c3b6f6c1 leaks no student data",
+    "name": "anonymous /admin/groups/d89eda86-0f11-4e7a-abf3-d22bd72b7ed2 leaks no student data",
     "ok": true,
     "detail": "status 307, 6489 bytes"
   },
@@ -57,7 +57,7 @@
   {
     "name": "admin home links to both course pages",
     "ok": true,
-    "detail": "/staff/courses/49b7db1f-f1c6-4f54-96bd-9c89c34420ff /staff/courses/a7067d10-bec9-46b6-8f9b-ecc0291e76fb"
+    "detail": "/staff/courses/1b374126-73bd-46fd-8f98-a3b1e4ee81f3 /staff/courses/0b06fdda-8d8c-414c-bf93-a60747c675a7"
   },
   {
     "name": "admin home links to all four group pages",
@@ -67,12 +67,12 @@
   {
     "name": "hovering a chart mark shows a tooltip with text",
     "ok": true,
-    "detail": "توزيع الحلول حسب الحالة — مجتاز العدد 47 النسبة 45% اعتمد ال"
+    "detail": "توزيع الحلول حسب الحالة — مجتاز العدد 47 النسبة 55% اعتمد ال"
   },
   {
     "name": "course link opens the course dashboard with its sections",
     "ok": true,
-    "detail": "http://localhost:3000/staff/courses/49b7db1f-f1c6-4f54-96bd-9c89c34420ff"
+    "detail": "http://localhost:3000/staff/courses/1b374126-73bd-46fd-8f98-a3b1e4ee81f3"
   },
   {
     "name": "group page progress map has one row per active student",
@@ -82,7 +82,7 @@
   {
     "name": "clicking a progress-map cell opens that submission",
     "ok": true,
-    "detail": "http://localhost:3000/staff/submissions/85bb51f1-eeb3-456c-9932-ce239d567216"
+    "detail": "http://localhost:3000/staff/submissions/dc2b91a0-f5e8-41d2-a052-dd9023028016"
   },
   {
     "name": "group dashboard has no horizontal page scroll on a 390px phone",
@@ -102,7 +102,7 @@
   {
     "name": "admin gets an invitation link",
     "ok": true,
-    "detail": "http://localhost:3000/invite/M2rYR1dO7gU…"
+    "detail": "http://localhost:3000/invite/_MLE2zY_wzM…"
   },
   {
     "name": "users page lists each supervisor's groups",

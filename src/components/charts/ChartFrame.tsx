@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react';
 import { formatNumber } from '@/lib/format';
 
+/** Numbers, and strings without any letter ("50–59", "90–100", "12/3"), are isolated left-to-right and aligned with their header. */
+function isNumeric(cell: string | number): boolean {
+  return typeof cell === 'number' || !/\p{L}/u.test(cell);
+}
+
 /** Formats a table cell: finite numbers with Latin digits, anything else as text (never NaN or Infinity). */
 function cellText(cell: string | number): string {
   if (typeof cell === 'number') return Number.isFinite(cell) ? formatNumber(cell) : '—';
@@ -58,7 +63,7 @@ export function ChartFrame({
                 {table.rows.map((row, r) => (
                   <tr key={r}>
                     {row.map((cell, c) => (
-                      <td key={c} className={typeof cell === 'number' ? 'ltr' : undefined}>
+                      <td key={c} className={isNumeric(cell) ? 'ltr text-right' : undefined}>
                         {cellText(cell)}
                       </td>
                     ))}

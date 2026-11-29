@@ -17,8 +17,8 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 const PASSWORD = 'Demo@12345';
 const SHOTS = path.resolve('docs/screenshots');
 const results = [];
-// The students x assignments progress map (a <figure> labelled "خريطة التقدم: …"); other charts have their own tables.
-const PMAP = 'figure[aria-label^="خريطة التقدم:"] table';
+// The students x assignments progress map; other charts have their own tables. A stable attribute, not the Arabic label.
+const PMAP = 'figure[data-chart="progress-map"] table';
 
 function check(name, condition, detail = '') {
   results.push({ name, ok: Boolean(condition), detail });
@@ -461,6 +461,7 @@ async function main() {
 
 main().catch(async (err) => {
   console.error(err);
-  process.exitCode = 1;
   await db.end().catch(() => {});
+  // A failed step leaves the browser open, which would keep the process alive: end it explicitly.
+  process.exit(1);
 });

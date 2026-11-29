@@ -39,7 +39,7 @@ export type AssignmentBreakdown = Breakdown & {
   dueAt: Date;
   /** The deadline has passed. */
   isDue: boolean;
-  /** Mean number of attempts of passed work, null when nothing is passed. */
+  /** Mean number of attempts passed work needed (attempts uploaded up to the pass), null when nothing is passed. */
   avgAttemptsToPass: number | null;
 };
 export type StudentBreakdown = Breakdown & { studentId: string; courseId: string; groupId: string; groupName: string };
@@ -91,7 +91,7 @@ export type TrajectoryPoint = {
   passed: number;
 };
 
-/** How fast staff answer: time from an attempt to the first answer that follows it. */
+/** How fast staff answer: time from an attempt to the first answer given on it. */
 export type ResponseStats = {
   /** Attempts that received an answer in the window. */
   answered: number;
@@ -122,7 +122,7 @@ export type PendingAging = {
   oldestHours: number | null;
 };
 
-/** Sum of a daily series over the latest `span` days compared with the `span` days before. */
+/** A count over the latest `span` days compared with the `span` days before; `changePct` is null when `previous` is 0. */
 export type Trend = { current: number; previous: number; changePct: number | null };
 
 /** One line of the "latest activity" feed. */
@@ -136,6 +136,8 @@ export type ActivityItem = {
   actorName: string | null;
   assignmentTitle: string;
   groupName: string;
+  /** Course of the group: group names repeat across courses. */
+  courseTitle: string;
   /** Thread to link to. */
   submissionId: string;
   /** Number of the attempt for kind 'attempt'; null otherwise. */

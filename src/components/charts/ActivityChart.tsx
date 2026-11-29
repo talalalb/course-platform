@@ -9,8 +9,12 @@ const WEEKEND_BAND = 'rgba(25,25,25,0.035)';
 const MAX_COLUMN = 24;
 /** Width of the left tick column. */
 const TICK_COLUMN = 32;
-/** Room above and below the plot for the top/bottom tick text and for a value label that touches the scale edge. */
+/** Room above and below the plot for the top/bottom tick text. */
 const PLOT_PAD = 14;
+/** The scale maximum is picked from peak * HEADROOM so no column ever touches the plot edge. */
+const HEADROOM = 1.15;
+/** Height of a peak value label plus its 3px gap: the label is kept inside the plot by at least this much. */
+const LABEL_ROOM = 14;
 
 /** Smallest "nice" whole number (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 × 10^k) that is >= value, never below 2. */
 function niceMax(value: number): number {
@@ -59,7 +63,7 @@ export function ActivityChart({ days, height = 200 }: { days: DayActivity[]; hei
   const totalResponses = responses.reduce((a, b) => a + b, 0);
   const isEmpty = totalAttempts === 0 && totalResponses === 0;
 
-  const scale = niceMax(Math.max(0, ...attempts, ...responses));
+  const scale = niceMax(Math.max(0, ...attempts, ...responses) * HEADROOM);
   const plotHeight = Math.max(80, height);
   const tallestAttempt = firstIndexOfMax(attempts);
   const tallestResponse = firstIndexOfMax(responses);
@@ -140,7 +144,7 @@ export function ActivityChart({ days, height = 200 }: { days: DayActivity[]; hei
                         className={valueLabelClass}
                         style={{
                           left: '50%',
-                          bottom: `calc(${50 + (Math.min(attempts[i], scale) / scale) * 50}% + 3px)`,
+                          bottom: `min(calc(${50 + (Math.min(attempts[i], scale) / scale) * 50}% + 3px), calc(100% - ${LABEL_ROOM - 3}px))`,
                           color: INK.primary,
                         }}
                       >
@@ -153,7 +157,7 @@ export function ActivityChart({ days, height = 200 }: { days: DayActivity[]; hei
                         className={valueLabelClass}
                         style={{
                           left: '50%',
-                          top: `calc(${50 + (Math.min(responses[i], scale) / scale) * 50}% + 3px)`,
+                          top: `min(calc(${50 + (Math.min(responses[i], scale) / scale) * 50}% + 3px), calc(100% - ${LABEL_ROOM - 3}px))`,
                           color: INK.primary,
                         }}
                       >
@@ -186,14 +190,14 @@ export function ActivityChart({ days, height = 200 }: { days: DayActivity[]; hei
               <>
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-2 top-1.5 z-20 text-[11px] leading-none"
+                  className="pointer-events-none absolute left-2 top-1.5 z-20 hidden text-[11px] leading-none sm:block"
                   style={{ color: INK.secondary }}
                 >
                   {ATTEMPTS_LABEL}
                 </span>
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute bottom-1.5 left-2 z-20 text-[11px] leading-none"
+                  className="pointer-events-none absolute bottom-1.5 left-2 z-20 hidden text-[11px] leading-none sm:block"
                   style={{ color: INK.secondary }}
                 >
                   {RESPONSES_LABEL}
@@ -226,5 +230,3 @@ export function ActivityChart({ days, height = 200 }: { days: DayActivity[]; hei
     </figure>
   );
 }
-
-export default ActivityChart;

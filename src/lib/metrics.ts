@@ -30,6 +30,11 @@ export type PairRow = {
   submissionId: string | null;
   /** Number of attempts the student uploaded. */
   attempts: number;
+  /**
+   * Attempts uploaded up to the moment of the pass (later attempts on a reopened thread are not counted);
+   * null when the thread is not passed or the time of the pass is unknown.
+   */
+  passedAttempts: number | null;
   status: 'submitted' | 'reviewed' | null;
   isLate: boolean | null;
   isPassed: boolean;
@@ -42,13 +47,14 @@ export type PairRow = {
   reviewedBy: string | null;
 };
 
-export async function loadPairs(scope: Scope, filters: { courseId?: string; studentId?: string; assignmentId?: string } = {}): Promise<PairRow[]> {
+export async function loadPairs(scope: Scope, filters: { courseId?: string; groupId?: string; studentId?: string; assignmentId?: string } = {}): Promise<PairRow[]> {
   // Deactivated students are left out of dashboards, but their own history stays reachable.
   const conditions = filters.studentId ? [] : [sql`u.is_active`];
   if (scope.kind === 'supervisor') {
     conditions.push(sql`gs.group_id IN (SELECT group_id FROM group_supervisors WHERE supervisor_id = ${scope.supervisorId})`);
   }
   if (filters.courseId) conditions.push(sql`gs.course_id = ${filters.courseId}`);
+  if (filters.groupId) conditions.push(sql`gs.group_id = ${filters.groupId}`);
   if (filters.studentId) conditions.push(sql`gs.student_id = ${filters.studentId}`);
   // A specific assignment is shown even when it is unpublished (staff reviewing drafts or hidden work).
   const assignmentFilter = filters.assignmentId ? sql` AND a.id = ${filters.assignmentId}` : sql` AND a.is_published`;
@@ -67,6 +73,7 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     max_score: number | null;
     submission_id: string | null;
     attempts: number;
+    passed_attempts: number | null;
     status: 'submitted' | 'reviewed' | null;
     is_late: boolean | null;
     is_passed: boolean | null;
@@ -78,7 +85,9 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     SELECT gs.group_id, g.name AS group_name, gs.course_id, c.title AS course_title,
            u.id AS student_id, u.name AS student_name, u.email AS student_email,
            a.id AS assignment_id, a.title AS assignment_title, a.due_at, a.max_score,
-           s.id AS submission_id, COALESCE(att.cnt, 0) AS attempts, s.status, s.is_late, s.is_passed, s.participation,
+           s.id AS submission_id, COALESCE(att.cnt, 0) AS attempts,
+           CASE WHEN s.is_passed AND s.passed_at IS NOT NULL THEN att.passed_cnt END AS passed_attempts,
+           s.status, s.is_late, s.is_passed, s.participation,
            att.last_at AS submitted_at, s.grade,
            COALESCE(
              (SELECT e.author_id FROM submission_events e
@@ -92,7 +101,9 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     LEFT JOIN assignments a ON a.course_id = gs.course_id${assignmentFilter}
     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = gs.student_id
     LEFT JOIN LATERAL (
-      SELECT count(*)::int AS cnt, max(sa.submitted_at) AS last_at FROM submission_attempts sa WHERE sa.submission_id = s.id
+      SELECT count(*)::int AS cnt, max(sa.submitted_at) AS last_at,
+             (count(*) FILTER (WHERE sa.submitted_at <= s.passed_at))::int AS passed_cnt
+      FROM submission_attempts sa WHERE sa.submission_id = s.id
     ) att ON true
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY c.title, g.name, u.name, a.due_at
@@ -113,6 +124,7 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     maxScore: r.max_score === null ? null : Number(r.max_score),
     submissionId: r.submission_id,
     attempts: Number(r.attempts ?? 0),
+    passedAttempts: r.passed_attempts === null ? null : Number(r.passed_attempts),
     status: r.status,
     isLate: r.is_late,
     isPassed: Boolean(r.is_passed),
@@ -284,6 +296,7 @@ export type PendingItem = {
   groupName: string;
   assignmentId: string;
   assignmentTitle: string;
+  courseId: string;
   courseTitle: string;
   submittedAt: Date | null;
   isLate: boolean;
@@ -300,6 +313,7 @@ export function pendingReviews(rows: PairRow[]): PendingItem[] {
       groupName: r.groupName,
       assignmentId: r.assignmentId as string,
       assignmentTitle: r.assignmentTitle ?? '',
+      courseId: r.courseId,
       courseTitle: r.courseTitle,
       submittedAt: r.submittedAt,
       isLate: Boolean(r.isLate),

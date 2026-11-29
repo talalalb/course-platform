@@ -22,7 +22,7 @@ function AttemptCard({ attempt, isLatest, showImagesInline }: { attempt: Attempt
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-gray-900">المحاولة {attempt.number}</span>
-          {isLatest ? <Badge tone="blue">الأحدث</Badge> : null}
+          {isLatest ? <Badge tone="gray">الأحدث</Badge> : null}
           {attempt.isLate ? <Badge tone="gray">بعد الموعد</Badge> : null}
         </div>
         <span className="text-xs text-gray-500">{formatDateTime(attempt.submittedAt)}</span>

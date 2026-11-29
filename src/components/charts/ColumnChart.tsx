@@ -58,11 +58,22 @@ export function ColumnChart({
         )}
       </div>
       <div className="flex pt-1.5">
-        {buckets.map((b) => (
-          <div key={b.key} dir="auto" className="min-w-0 flex-1 px-0.5 text-center text-xs leading-4 break-words" style={{ color: INK.secondary }}>
-            {b.label}
-          </div>
-        ))}
+        {buckets.map((b) => {
+          // Ranges such as "90–100" hold no letters: keep them whole and never let the bidi algorithm flip them.
+          const isRange = !/\p{L}/u.test(b.label);
+          // Labels without a space cannot wrap at all; the others only break between words.
+          const nowrap = !/\s/.test(b.label);
+          return (
+            <div
+              key={b.key}
+              dir="auto"
+              className={`min-w-0 flex-1 px-0.5 text-center text-xs leading-4 ${nowrap ? 'whitespace-nowrap' : ''}`}
+              style={{ color: INK.secondary }}
+            >
+              {isRange ? <bdi dir="ltr">{b.label}</bdi> : b.label}
+            </div>
+          );
+        })}
       </div>
     </figure>
   );

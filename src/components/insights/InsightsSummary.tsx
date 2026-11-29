@@ -1,11 +1,11 @@
-import { BLUE_RAMP, SERIES } from '@/components/charts/palette';
+import { PENDING_RAMP, SERIES } from '@/components/charts/palette';
 import { StatusLegend } from '@/components/charts/Legend';
 import { TallSegmentedBar, ThinSegmentedBar, partsFromCounts } from '@/components/charts/SegmentedBar';
 import type { Part } from '@/components/charts/SegmentedBar';
 import { Sparkline } from '@/components/charts/Sparkline';
 import { StatTile } from '@/components/charts/StatTile';
 import { formatDuration, formatNumber } from '@/lib/format';
-import type { DayActivity, PendingAging, ResponseStats, StatusCounts, Trend } from '@/lib/insights-types';
+import type { DayActivity, PendingAging, ResponseStats, StatusCounts, Trend, WorkStatus } from '@/lib/insights-types';
 
 export type SummaryFact = { label: string; value: string };
 
@@ -14,6 +14,32 @@ const CRITICAL_WAIT_HOURS = 168;
 
 /** Length of the sparkline window, used when there is no activity yet. */
 const ACTIVITY_DAYS = 30;
+
+/** The states the headline percentage is made of (work that is not due yet stays out of it). */
+const BAR_STATUSES: WorkStatus[] = ['passed', 'reviewed', 'pending', 'missing'];
+
+/** Room kept at the end of a comparison bar for the duration printed after it. */
+const MEDIAN_LABEL_ROOM = '4.5rem';
+
+/** One row of the median comparison: its label, then a thin bar relative to the larger median with the duration at its end. */
+function MedianRow({ label, hours, max, color }: { label: string; hours: number | null; max: number; color: string }) {
+  const ratio = hours !== null && max > 0 ? hours / max : 0;
+  return (
+    <div>
+      <div className="text-[11px] leading-tight text-gray-600">{label}</div>
+      <div className="mt-0.5 flex items-center gap-1.5 text-xs">
+        {hours !== null && (
+          <span
+            aria-hidden="true"
+            className="block h-2 shrink-0 rounded-full"
+            style={{ width: `calc((100% - ${MEDIAN_LABEL_ROOM}) * ${ratio})`, minWidth: 3, backgroundColor: color }}
+          />
+        )}
+        <span className="whitespace-nowrap font-semibold tabular-nums text-gray-900">{formatDuration(hours)}</span>
+      </div>
+    </div>
+  );
+}
 
 function directionOf(delta: number): 'up' | 'down' | 'flat' {
   return delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat';
@@ -40,9 +66,10 @@ export function InsightsSummary({
   response: { windowDays: number; current: ResponseStats; previous: ResponseStats };
   facts?: SummaryFact[];
 }) {
-  // Headline: passed / (total - upcoming), as a whole percent.
+  // Headline: passed / (total - upcoming), as a whole percent. The tall bar is built on the same base.
   const base = counts.total - counts.upcoming;
   const passRate = base > 0 ? Math.round((counts.passed / base) * 100) : null;
+  const barParts = partsFromCounts(counts).filter((part) => BAR_STATUSES.includes(part.key as WorkStatus));
 
   // Review queue tile.
   const oldestHours = queue.oldestHours;
@@ -50,7 +77,7 @@ export function InsightsSummary({
     key: bucket.key,
     label: bucket.label,
     value: bucket.count,
-    color: BLUE_RAMP[Math.min(index, BLUE_RAMP.length - 1)],
+    color: PENDING_RAMP[Math.min(index, PENDING_RAMP.length - 1)],
   }));
 
   // Attempts tile.
@@ -72,14 +99,14 @@ export function InsightsSummary({
   const responseDelta = (() => {
     if (current.medianHours === null || previous.medianHours === null) return undefined;
     const diff = current.medianHours - previous.medianHours;
-    const period = `عن الـ ${response.windowDays} يوماً السابقة`;
+    const period = `عن الأيام الـ${response.windowDays} السابقة`;
     if (Math.abs(diff) < 1) return { text: 'بلا تغيّر', direction: 'flat', good: null, period } as const;
     if (diff < 0) return { text: formatDuration(Math.abs(diff)), direction: 'down', good: true, period } as const;
     return { text: formatDuration(diff), direction: 'up', good: false, period } as const;
   })();
 
   const attemptValues = activity.length > 0 ? activity.map((d) => d.attempts) : new Array<number>(ACTIVITY_DAYS).fill(0);
-  const responseValues = activity.length > 0 ? activity.map((d) => d.responses) : new Array<number>(ACTIVITY_DAYS).fill(0);
+  const medianMax = Math.max(current.medianHours ?? 0, previous.medianHours ?? 0);
 
   return (
     <section aria-label="ملخص المتابعة" className="grid gap-4 lg:grid-cols-12">
@@ -96,19 +123,26 @@ export function InsightsSummary({
           )}
         </div>
         <p className="mt-1 text-xs text-gray-500">
-          {base > 0 ? 'حلول مجتازة من الواجبات المستحقة أو التي سُلِّم لها حل' : 'لا توجد واجبات مستحقة بعد'}
+          {base > 0
+            ? 'الحلول المجتازة من الحلول المطلوبة: لكل طالب حلٌّ مطلوب في كل واجب انتهى موعده أو سلّم فيه.'
+            : 'لا توجد واجبات مستحقة بعد'}
         </p>
 
         <div className="mt-6">
-          <TallSegmentedBar parts={partsFromCounts(counts)} title="توزيع الحلول حسب الحالة" />
+          <TallSegmentedBar parts={barParts} title="توزيع الحلول حسب الحالة" />
         </div>
-        <StatusLegend counts={counts} className="mt-3" />
+        <StatusLegend counts={counts} statuses={BAR_STATUSES} className="mt-3" />
+        {counts.upcoming > 0 && (
+          <p className="mt-2 text-xs text-gray-500">ولم يحن موعده بعد: {formatNumber(counts.upcoming, 0)} (خارج النسبة)</p>
+        )}
 
         {facts && facts.length > 0 && (
           <div className="mt-5 flex flex-wrap gap-x-5 gap-y-1 border-t border-gray-100 pt-4 text-xs">
             {facts.map((fact, index) => (
               <span key={`${index}-${fact.label}`}>
-                <span className="text-gray-600">{fact.label}</span> <span className="font-semibold text-gray-900">{fact.value}</span>
+                <span className="text-gray-600">{fact.label}</span> <bdi dir="ltr" className="font-semibold text-gray-900">
+                  {fact.value}
+                </bdi>
               </span>
             ))}
           </div>
@@ -121,7 +155,7 @@ export function InsightsSummary({
           label="بانتظار المراجعة"
           value={formatNumber(queue.total, 0)}
           tone={oldestHours !== null && oldestHours >= CRITICAL_WAIT_HOURS ? 'critical' : 'default'}
-          hint={queue.total > 0 ? `أقدمها ينتظر منذ ${formatDuration(oldestHours)}` : 'لا توجد محاولات تنتظر'}
+          hint={queue.total > 0 ? `أقدمها ينتظر منذ ${formatDuration(oldestHours, { floor: true })}` : 'لا توجد محاولات تنتظر'}
         >
           {queue.total > 0 && (
             <div className="space-y-2.5">
@@ -149,27 +183,24 @@ export function InsightsSummary({
             accentLast={7}
             width={200}
             height={48}
-            ariaLabel="عدد المحاولات اليومية خلال آخر 30 يوماً، والأيام السبعة الأخيرة مميّزة"
+            ariaLabel="عدد المحاولات اليومية خلال آخر 30 يومًا، والأيام السبعة الأخيرة مميّزة"
           />
-          <div className="mt-1 text-[11px] text-gray-500">آخر 30 يوماً</div>
+          <div className="mt-1 text-[11px] text-gray-500">آخر 30 يومًا</div>
         </StatTile>
 
         {/* 4) Typical response time */}
-        <StatTile
-          label="زمن الرد المعتاد"
-          value={formatDuration(current.medianHours)}
-          delta={responseDelta}
-          hint={`الوسيط حتى أول ردّ · الردود: ${formatNumber(current.answered, 0)}`}
-        >
-          <Sparkline
-            values={responseValues}
-            accent={SERIES.responses}
-            accentLast={7}
-            width={200}
-            height={48}
-            ariaLabel="عدد ردود المشرفين اليومية خلال آخر 30 يوماً، والأيام السبعة الأخيرة مميّزة"
-          />
-          <div className="mt-1 text-[11px] text-gray-500">ردود المشرفين — آخر 30 يوماً</div>
+        <StatTile label="زمن الرد المعتاد" value={formatDuration(current.medianHours)} delta={responseDelta}>
+          <div className="space-y-0.5 text-xs text-gray-500">
+            <div className="whitespace-nowrap">الوسيط حتى أول ردّ</div>
+            <div className="whitespace-nowrap">محاولات رُدّ عليها: {formatNumber(current.answered, 0)}</div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <MedianRow label="هذه الفترة" hours={current.medianHours} max={medianMax} color={SERIES.responses} />
+            <MedianRow label="الفترة السابقة" hours={previous.medianHours} max={medianMax} color={SERIES.context} />
+          </div>
+          <div className="mt-1.5 text-[11px] text-gray-500">
+            آخر {response.windowDays} يومًا مقابل الـ{response.windowDays} قبلها
+          </div>
         </StatTile>
       </div>
     </section>

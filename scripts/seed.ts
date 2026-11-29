@@ -30,7 +30,7 @@ export const DEFAULT_DEMO_PASSWORD = 'Demo@12345';
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = DAY / 24;
 
-/** Small deterministic pseudo-random generator (mulberry32): the demo data is identical on every run. */
+/** Small deterministic pseudo-random generator (mulberry32): the demo data has the same shape on every run (deadlines and clocks are relative to the time of seeding, so the exact timestamps differ). */
 function mulberry32(seed: number) {
   let a = seed | 0;
   return () => {

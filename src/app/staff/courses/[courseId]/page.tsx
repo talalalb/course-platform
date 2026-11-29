@@ -27,11 +27,11 @@ import {
   countStatuses,
   gradeDistribution,
   loadActivity,
+  loadAttemptTrend,
   loadRecentActivity,
   loadResponseTimes,
   loadTrajectory,
   pendingAging,
-  trendOf,
 } from '@/lib/insights';
 import { computeStats, hasWork, loadPairs, pendingReviews, type Scope } from '@/lib/metrics';
 
@@ -65,9 +65,10 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
   const filters = { courseId: course.id };
 
   const pairsPromise = loadPairs(scope, filters);
-  const [pairs, activity, trajectory, response, feed, supervisorNames] = await Promise.all([
+  const [pairs, activity, attemptTrend, trajectory, response, feed, supervisorNames] = await Promise.all([
     pairsPromise,
     loadActivity(scope, filters, 30, now),
+    loadAttemptTrend(scope, filters, now),
     loadTrajectory(scope, filters, now),
     loadResponseTimes(scope, filters, 30, now),
     loadRecentActivity(scope, filters, 8),
@@ -78,12 +79,14 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
   const groupCount = new Set(pairs.map((r) => r.groupId)).size;
   const assignmentCount = new Set(pairs.map((r) => r.assignmentId).filter((id) => id !== null)).size;
 
+  // With no student in view the counts would read 0 even when the course has groups and assignments, so they are left out.
+  const supervisorNote = isAdmin ? '' : 'تُعرض مجموعاتك فقط';
+  const countsLine = `الطلاب: ${studentCount} · المجموعات: ${groupCount} · الواجبات المنشورة: ${assignmentCount}`;
   const header = (
     <PageHeader
       title={course.title}
       subtitle={
-        `الطلاب: ${studentCount} · المجموعات: ${groupCount} · الواجبات المنشورة: ${assignmentCount}` +
-        (isAdmin ? '' : ' · تُعرض مجموعاتك فقط')
+        studentCount === 0 ? supervisorNote || undefined : countsLine + (supervisorNote ? ` · ${supervisorNote}` : '')
       }
       actions={
         <>
@@ -123,8 +126,9 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
         formatDateTime(a.dueAt) +
         (a.avgAttemptsToPass !== null ? ' · المحاولات حتى الاجتياز: ' + formatNumber(a.avgAttemptsToPass, 1) : ''),
       counts: a.counts,
-      figure: formatPercent(a.passRate),
-      figureLabel: 'نسبة الاجتياز',
+      // A pass rate of a deadline that has not come yet would read as a bold 0%.
+      figure: a.isDue ? formatPercent(a.passRate) : '—',
+      figureLabel: a.isDue ? 'نسبة الاجتياز' : 'لم يحن موعده',
     },
   }));
   // breakdownByAssignment already sorts by deadline, oldest first; keep that order in both lists.
@@ -154,7 +158,7 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
           counts={counts}
           queue={queue}
           queueNote={queueNote}
-          attempts={trendOf(activity, 'attempts', 7)}
+          attempts={attemptTrend}
           activity={activity}
           response={response}
           facts={[
@@ -196,7 +200,7 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
               const pendingCount = rows.filter((r) => hasWork(r) && r.status === 'submitted').length;
               const names = supervisorNames.get(g.groupId) ?? [];
               const facts: { label: string; value: string }[] = [
-                { label: 'المشرفون', value: names.length > 0 ? names.join('، ') : 'بدون مشرف' },
+                { label: 'الإشراف', value: names.length > 0 ? names.join('، ') : 'بدون مشرف' },
                 { label: 'الطلاب', value: String(g.students) },
                 { label: 'بانتظار المراجعة', value: String(pendingCount) },
                 { label: 'زمن الرد المعتاد', value: formatDuration(response.byGroup[g.groupId]?.medianHours) },
@@ -255,7 +259,7 @@ export default async function CourseMonitoringPage({ params }: { params: Promise
               {hasGrades ? (
                 <DistributionCard
                   title="توزيع الدرجات"
-                  subtitle="للمشرفين والإدارة فقط: الطلاب لا يرون الدرجات"
+                  subtitle="النسبة المئوية للدرجة — للمشرفين والإدارة فقط: الطلاب لا يرون الدرجات"
                   buckets={gradeBuckets}
                   unit="الحلول"
                   ariaLabel="توزيع الدرجات"

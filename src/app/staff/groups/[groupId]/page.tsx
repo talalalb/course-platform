@@ -21,11 +21,11 @@ import {
   buildProgressMap,
   countStatuses,
   loadActivity,
+  loadAttemptTrend,
   loadRecentActivity,
   loadResponseTimes,
   loadTrajectory,
   pendingAging,
-  trendOf,
 } from '@/lib/insights';
 import { computeStats, loadPairs, pendingReviews, type Scope } from '@/lib/metrics';
 
@@ -43,9 +43,10 @@ export default async function GroupMonitorPage({ params }: { params: Promise<{ g
   const now = new Date();
   const filters = { courseId: group.courseId, groupId: group.id };
 
-  const [coursePairs, activity, trajectory, response, feed, supervisors] = await Promise.all([
-    loadPairs(scope, { courseId: group.courseId }),
+  const [pairs, activity, attemptTrend, trajectory, response, feed, supervisors] = await Promise.all([
+    loadPairs(scope, filters),
     loadActivity(scope, filters, 30, now),
+    loadAttemptTrend(scope, filters, now),
     loadTrajectory(scope, filters, now),
     loadResponseTimes(scope, filters, 30, now),
     loadRecentActivity(scope, filters, 10),
@@ -56,7 +57,6 @@ export default async function GroupMonitorPage({ params }: { params: Promise<{ g
       .where(and(eq(groupSupervisors.groupId, group.id), eq(users.isActive, true)))
       .orderBy(asc(users.name)),
   ]);
-  const pairs = coursePairs.filter((r) => r.groupId === group.id);
   const studentCount = new Set(pairs.map((r) => r.studentId)).size;
 
   const counts = countStatuses(pairs, now);
@@ -106,7 +106,7 @@ export default async function GroupMonitorPage({ params }: { params: Promise<{ g
           counts={counts}
           queue={queue}
           queueNote={reopened > 0 ? 'منها ' + formatNumber(reopened) + ' لحلول مجتازة أُعيد فتحها' : undefined}
-          attempts={trendOf(activity, 'attempts', 7)}
+          attempts={attemptTrend}
           activity={activity}
           response={response}
           facts={[
@@ -116,7 +116,7 @@ export default async function GroupMonitorPage({ params }: { params: Promise<{ g
           ]}
         />
 
-        <ProgressMapCard data={map} counts={counts} />
+        <ProgressMapCard data={map} counts={counts} courseId={group.courseId} />
 
         <div className="grid gap-6 lg:grid-cols-2">
           <TrajectoryCard points={trajectory} />

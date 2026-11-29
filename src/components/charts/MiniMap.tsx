@@ -54,7 +54,7 @@ export function MiniMap({
           }),
         )}
       </svg>
-      {hidden > 0 ? <div className="mt-1 text-[11px] text-gray-600">{'+' + hidden + ' طالب'}</div> : null}
+      {hidden > 0 ? <div className="mt-1 text-[11px] text-gray-600">{'وطلاب آخرون: ' + hidden}</div> : null}
     </div>
   );
 }

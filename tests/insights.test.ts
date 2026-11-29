@@ -15,16 +15,18 @@ import {
   gradeDistribution,
   loadActivity,
   loadActivityByCourse,
+  loadAttemptTrend,
   loadRecentActivity,
   loadResponseTimes,
   loadTrajectory,
+  mergeActivity,
   passRateOf,
   pendingAging,
   trendOf,
   workStatus,
 } from '@/lib/insights';
 import type { DayActivity } from '@/lib/insights-types';
-import { hasWork, loadPairs, type PairRow, type Scope } from '@/lib/metrics';
+import { computeStats, hasWork, loadPairs, pendingReviews, type PairRow, type Scope } from '@/lib/metrics';
 import { buildWorld, makeUser } from './fixtures';
 
 const HOUR = 60 * 60 * 1000;
@@ -60,9 +62,10 @@ async function addEvent(
   kind: 'feedback' | 'internal' | 'passed' | 'unpassed' | 'closed' | 'opened',
   authorId: string | null,
   createdAt: Date,
+  attemptId: string | null = null,
 ) {
   const body = kind === 'feedback' || kind === 'internal' ? 'NOTE-TEXT' : '';
-  await db.insert(submissionEvents).values({ submissionId, authorId, kind, body, createdAt });
+  await db.insert(submissionEvents).values({ submissionId, attemptId, authorId, kind, body, createdAt });
 }
 
 /**
@@ -82,6 +85,9 @@ async function addEvent(
  *   Alice · HW B   attempt at 72h, passed by Sup3 at 24h; grade 95                                       → passed
  *   Eve   · HW B   attempt at 22:30 UTC five days ago, answered by Sup3 at 21:15 UTC the next day        → reviewed
  * Course C / group C1 (nobody supervises it): Carol, no assignments.
+ *
+ * None of the events above is attached to an attempt, so they are matched to attempts by time. The last
+ * describe block of this file adds a course of its own for answers that are attached to an attempt.
  */
 beforeAll(async () => {
   w = await buildWorld();
@@ -195,6 +201,7 @@ const pairBase: PairRow = {
   maxScore: 100,
   submissionId: null,
   attempts: 0,
+  passedAttempts: null,
   status: null,
   isLate: null,
   isPassed: false,
@@ -245,7 +252,7 @@ describe('work status and counts (pure)', () => {
 
 describe('small distributions (pure)', () => {
   it('attempts to pass: always five buckets, only passed work', () => {
-    const passed = (attempts: number) => pair({ submissionId: 't', attempts, status: 'reviewed', isPassed: true });
+    const passed = (attempts: number) => pair({ submissionId: 't', attempts, passedAttempts: attempts, status: 'reviewed', isPassed: true });
     const buckets = attemptsToPass([passed(1), passed(1), passed(2), passed(4), passed(5), passed(9), pair({ submissionId: 't', attempts: 3, status: 'reviewed' })]);
     expect(buckets.map((b) => b.key)).toEqual(['1', '2', '3', '4', '5+']);
     expect(buckets.map((b) => b.label)).toEqual(['1', '2', '3', '4', '5+']);
@@ -253,12 +260,35 @@ describe('small distributions (pure)', () => {
     expect(attemptsToPass([]).map((b) => b.count)).toEqual([0, 0, 0, 0, 0]);
   });
 
+  it('attempts to pass stop at the pass: later attempts on a reopened thread are not counted', () => {
+    // Passed on the second attempt, reopened by staff, two more attempts since.
+    const reopened = pair({ submissionId: 't', attempts: 4, passedAttempts: 2, status: 'submitted', isPassed: true });
+    expect(attemptsToPass([reopened]).map((b) => b.count)).toEqual([0, 1, 0, 0, 0]);
+    // Seven attempts up to the pass stay in the last bucket whatever came later.
+    expect(attemptsToPass([pair({ submissionId: 't', attempts: 9, passedAttempts: 7, status: 'reviewed', isPassed: true })]).map((b) => b.count)).toEqual([0, 0, 0, 0, 1]);
+    // Without the time of the pass every attempt counts; a pass recorded before the first attempt counts as one.
+    const unknown = pair({ submissionId: 't', attempts: 3, passedAttempts: null, status: 'reviewed', isPassed: true });
+    expect(attemptsToPass([unknown]).map((b) => b.count)).toEqual([0, 0, 1, 0, 0]);
+    const early = pair({ submissionId: 't', attempts: 2, passedAttempts: 0, status: 'reviewed', isPassed: true });
+    expect(attemptsToPass([early]).map((b) => b.count)).toEqual([1, 0, 0, 0, 0]);
+    // A thread that is not passed never counts, whatever the field holds.
+    expect(attemptsToPass([pair({ submissionId: 't', attempts: 2, passedAttempts: 2, status: 'reviewed' })]).map((b) => b.count)).toEqual([0, 0, 0, 0, 0]);
+
+    // The same number feeds the average per assignment: (2 + 1 + 3 + 1) / 4.
+    const first = pair({ studentId: 's2', submissionId: 't2', attempts: 1, passedAttempts: 1, status: 'reviewed', isPassed: true });
+    const [assignment] = breakdownByAssignment([reopened, first, { ...unknown, studentId: 's3' }, { ...early, studentId: 's4' }, pair({ studentId: 's5' })], fixedNow);
+    expect(assignment.avgAttemptsToPass).toBe(1.75);
+    expect(assignment.counts.passed).toBe(4);
+  });
+
   it('grades: six buckets by percentage of the max score, empty without grades', () => {
     expect(gradeDistribution([pair({}), pair({ submissionId: 't', attempts: 1, status: 'submitted' })])).toEqual([]);
     const graded = (grade: number, maxScore = 100) => pair({ submissionId: 't', attempts: 1, status: 'reviewed', grade, maxScore });
     const buckets = gradeDistribution([graded(0), graded(49.9), graded(50), graded(59.99), graded(60), graded(79), graded(80), graded(90), graded(100), graded(9, 10), pair({})]);
     expect(buckets.map((b) => b.key)).toEqual(['lt50', '50', '60', '70', '80', '90']);
-    expect(buckets.map((b) => b.label)).toEqual(['أقل من 50%', '50–59%', '60–69%', '70–79%', '80–89%', '90–100%']);
+    // No percent sign in the labels: the chart names the unit once.
+    expect(buckets.map((b) => b.label)).toEqual(['أقل من 50', '50–59', '60–69', '70–79', '80–89', '90–100']);
+    for (const b of buckets) expect(b.label).not.toContain('%');
     expect(buckets.map((b) => b.count)).toEqual([2, 2, 1, 1, 1, 3]);
   });
 
@@ -317,6 +347,10 @@ describe('breakdowns', () => {
     expect(status(w.alice.id, w.hwA.id)).toBe('pending');
     expect(status(dave.id, w.hwA.id)).toBe('missing');
     expect(status(dave.id, w.openA.id)).toBe('upcoming');
+    // Attempts up to the pass: only for passed work.
+    const passed = rows.filter((r) => r.isPassed);
+    expect(passed.map((r) => [r.studentId, r.assignmentId, r.attempts, r.passedAttempts])).toEqual([[w.alice.id, w.hwB.id, 1, 1]]);
+    expect(rows.filter((r) => !r.isPassed).every((r) => r.passedAttempts === null)).toBe(true);
   });
 
   it('by course', async () => {
@@ -496,6 +530,55 @@ describe('activity per day', () => {
   });
 });
 
+describe('attempt trend', () => {
+  it('compares the last seven days with the seven days before, hour for hour', async () => {
+    // Alice 3 + Bob 2 + Carol 2 + Alice (B) 1 + Eve 1; nothing in the week before.
+    expect(await loadAttemptTrend(admin, {}, now)).toEqual({ current: 9, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(admin, {}, now, 7)).toEqual({ current: 9, previous: 0, changePct: null });
+    // Thirty days: Bob's attempt of 40 days ago is in the window before; Carol's of 150 days ago in neither.
+    expect(await loadAttemptTrend(admin, {}, now, 30)).toEqual({ current: 9, previous: 1, changePct: 800 });
+    // A year back and more: both old attempts are in the current window.
+    expect(await loadAttemptTrend(admin, {}, now, 365)).toEqual({ current: 11, previous: 0, changePct: null });
+  });
+
+  it('each window excludes its start and includes its end', async () => {
+    // One day: (24h ago, now] holds Bob's attempt of 20h ago only. The two attempts of exactly 24h ago
+    // (Alice, Bob) end the window before, and the two of exactly 48h ago (Alice, Carol) are outside it.
+    expect(await loadAttemptTrend(admin, {}, now, 1)).toEqual({ current: 1, previous: 2, changePct: -50 });
+    // Asked as of 20h ago: Bob's attempt of that very instant is included, with the two of 24h ago.
+    expect(await loadAttemptTrend(admin, {}, ago(20), 1)).toEqual({ current: 3, previous: 2, changePct: 50 });
+    // One millisecond earlier it has not been uploaded yet.
+    expect(await loadAttemptTrend(admin, {}, new Date(ago(20).getTime() - 1), 1)).toEqual({ current: 2, previous: 2, changePct: 0 });
+    // Asked one millisecond before now, the attempts of exactly 24h and 48h ago each move one window up.
+    expect(await loadAttemptTrend(admin, {}, new Date(now.getTime() - 1), 1)).toEqual({ current: 3, previous: 2, changePct: 50 });
+    // Two days: (48h, now] = 3 attempts; (96h, 48h] = the two of 48h ago and the three of 72h ago.
+    expect(await loadAttemptTrend(admin, {}, now, 2)).toEqual({ current: 3, previous: 5, changePct: -40 });
+    // Nothing after "now" is counted: ten days ago the recent attempts did not exist yet.
+    expect(await loadAttemptTrend(admin, {}, ago(240), 1)).toEqual({ current: 0, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(admin, {}, ago(240), 365)).toEqual({ current: 2, previous: 0, changePct: null });
+  });
+
+  it('a supervisor gets only the attempts of their own groups; filters never widen the scope', async () => {
+    expect(await loadAttemptTrend(sup(w.s1), {}, now)).toEqual({ current: 5, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(sup(w.s1), {}, now, 30)).toEqual({ current: 5, previous: 1, changePct: 400 });
+    expect(await loadAttemptTrend(sup(w.s1), {}, now, 1)).toEqual({ current: 1, previous: 2, changePct: -50 });
+    // Sup3: Carol 2 + Alice (B) 1 + Eve 1; Bob's old attempt belongs to a group of other supervisors.
+    expect(await loadAttemptTrend(sup(w.s3), {}, now)).toEqual({ current: 4, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(sup(w.s3), {}, now, 30)).toEqual({ current: 4, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(sup(w.s1), { groupId: w.a2.id }, now, 30)).toEqual({ current: 0, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(sup(w.s1), { courseId: w.courseB.id }, now, 30)).toEqual({ current: 0, previous: 0, changePct: null });
+  });
+
+  it('filters by course and by group, and agrees with the daily series over whole days', async () => {
+    expect(await loadAttemptTrend(admin, { courseId: w.courseB.id }, now)).toEqual({ current: 2, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(admin, { groupId: w.a2.id }, now)).toEqual({ current: 2, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(admin, { groupId: w.a1.id }, now, 30)).toEqual({ current: 5, previous: 1, changePct: 400 });
+    expect(await loadAttemptTrend(admin, { courseId: courseC.id }, now, 30)).toEqual({ current: 0, previous: 0, changePct: null });
+    // Deactivated students and unpublished assignments are left out, as in the daily series.
+    expect((await loadAttemptTrend(admin, {}, now, 30)).current).toBe(sum(await loadActivity(admin, {}, 30, now), 'attempts'));
+  });
+});
+
 describe('trajectory', () => {
   const expectMonotonic = (points: { day: string; due: number; submitted: number; passed: number }[]) => {
     for (let i = 1; i < points.length; i += 1) {
@@ -639,9 +722,11 @@ describe('latest activity feed', () => {
     }
     for (const item of items.filter((i) => i.kind !== 'attempt')) expect(item.attemptNumber).toBeNull();
 
-    expect(items[0]).toMatchObject({ kind: 'opened', studentId: eve.id, studentName: 'Eve', actorName: 'Admin', assignmentTitle: 'HW B', groupName: 'B1' });
+    expect(items[0]).toMatchObject({ kind: 'opened', studentId: eve.id, studentName: 'Eve', actorName: 'Admin', assignmentTitle: 'HW B', groupName: 'B1', courseTitle: 'Course B' });
     const aliceThird = items.find((i) => i.kind === 'attempt' && i.submissionId === w.aliceA.id && i.attemptNumber === 3);
-    expect(aliceThird).toMatchObject({ studentId: w.alice.id, studentName: 'Alice', assignmentTitle: 'HW A', groupName: 'A1' });
+    expect(aliceThird).toMatchObject({ studentId: w.alice.id, studentName: 'Alice', assignmentTitle: 'HW A', groupName: 'A1', courseTitle: 'Course A' });
+    // Every line names the course of its group.
+    expect(new Set(items.map((i) => `${i.courseTitle}/${i.groupName}`))).toEqual(new Set(['Course A/A1', 'Course A/A2', 'Course B/B1']));
     expect(aliceThird?.at.getTime()).toBe(ago(24).getTime());
     // The author of one note was deleted.
     expect(items.filter((i) => i.kind === 'feedback' && i.actorName === null)).toHaveLength(1);
@@ -656,7 +741,7 @@ describe('latest activity feed', () => {
     expect(dump).not.toContain('SECRET-NOTE');
     for (const item of items) {
       expect(Object.keys(item).sort()).toEqual(
-        ['actorName', 'assignmentTitle', 'at', 'attemptNumber', 'groupName', 'id', 'kind', 'studentId', 'studentName', 'submissionId'],
+        ['actorName', 'assignmentTitle', 'at', 'attemptNumber', 'courseTitle', 'groupName', 'id', 'kind', 'studentId', 'studentName', 'submissionId'],
       );
     }
     expect(items.some((i) => i.studentId === zed.id)).toBe(false);
@@ -669,10 +754,11 @@ describe('latest activity feed', () => {
     expect(s1).toHaveLength(13);
     expect(new Set(s1.map((i) => i.studentId))).toEqual(new Set([w.alice.id, w.bob.id]));
     expect(new Set(s1.map((i) => i.groupName))).toEqual(new Set(['A1']));
+    expect(new Set(s1.map((i) => i.courseTitle))).toEqual(new Set(['Course A']));
     expect(s1.some((i) => i.assignmentTitle === 'HW B' || i.assignmentTitle === 'Draft A')).toBe(false);
     const s3 = await loadRecentActivity(sup(w.s3), {}, 100);
     expect(new Set(s3.map((i) => i.studentId))).toEqual(new Set([w.alice.id, w.carol.id, dave.id, eve.id]));
-    expect(s3.filter((i) => i.studentId === w.alice.id).every((i) => i.groupName === 'B1')).toBe(true);
+    expect(s3.filter((i) => i.studentId === w.alice.id).every((i) => i.groupName === 'B1' && i.courseTitle === 'Course B')).toBe(true);
 
     expect(await loadRecentActivity(admin)).toHaveLength(12);
     const top3 = await loadRecentActivity(admin, {}, 3);
@@ -717,9 +803,244 @@ describe('staff access to a course or a group page', () => {
   });
 });
 
+describe('merging daily series (pure)', () => {
+  const day = (d: string, attempts: number, responses: number): DayActivity => ({ day: d, attempts, responses });
+
+  it('sums the series day by day, ordered by day, without touching the inputs', () => {
+    const one = [day('2026-11-01', 1, 0), day('2026-11-02', 2, 1), day('2026-11-03', 0, 0)];
+    const two = [day('2026-11-01', 3, 2), day('2026-11-02', 0, 0), day('2026-11-03', 4, 5)];
+    const merged = mergeActivity([one, two]);
+    expect(merged).toEqual([day('2026-11-01', 4, 2), day('2026-11-02', 2, 1), day('2026-11-03', 4, 5)]);
+    expect(one[0]).toEqual(day('2026-11-01', 1, 0));
+    expect(two[2]).toEqual(day('2026-11-03', 4, 5));
+    // Order comes from the days, not from the order of the input.
+    expect(mergeActivity([[day('2026-11-03', 1, 1), day('2026-11-01', 1, 1)]]).map((d) => d.day)).toEqual(['2026-11-01', '2026-11-03']);
+  });
+
+  it('one series is returned as it is, and an empty list gives an empty series', () => {
+    const one = [day('2026-11-01', 1, 2), day('2026-11-02', 3, 4)];
+    expect(mergeActivity([one])).toEqual(one);
+    expect(mergeActivity([])).toEqual([]);
+    expect(mergeActivity([[], []])).toEqual([]);
+  });
+
+  it('equals the overall activity when merging the per-course series', async () => {
+    const [overall, byCourse] = await Promise.all([loadActivity(admin, {}, 30, now), loadActivityByCourse(admin, 30, now)]);
+    expect(mergeActivity(Object.values(byCourse))).toEqual(overall);
+  });
+});
+
+describe('loadPairs by group', () => {
+  it('returns only the rows of that group', async () => {
+    const rows = await loadPairs(admin, { courseId: w.courseA.id, groupId: w.a1.id });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(new Set(rows.map((r) => r.groupId))).toEqual(new Set([w.a1.id]));
+    expect(new Set(rows.map((r) => r.studentId))).toEqual(new Set([w.alice.id, w.bob.id]));
+    // The group alone is enough, and it is the same as filtering the whole course by hand.
+    const alone = await loadPairs(admin, { groupId: w.a1.id });
+    expect(alone).toEqual(rows);
+    const byHand = (await loadPairs(admin, { courseId: w.courseA.id })).filter((r) => r.groupId === w.a1.id);
+    expect(rows).toEqual(byHand);
+  });
+
+  it('a supervisor asking for a group they do not supervise gets nothing', async () => {
+    expect(await loadPairs(sup(w.s1), { groupId: w.a2.id })).toEqual([]);
+    expect(await loadPairs(sup(w.s1), { courseId: w.courseA.id, groupId: w.a2.id })).toEqual([]);
+    expect(await loadPairs(sup(w.s3), { groupId: w.a1.id })).toEqual([]);
+    expect((await loadPairs(sup(w.s1), { groupId: w.a1.id })).length).toBeGreaterThan(0);
+  });
+});
+
+describe('edge cases (pure)', () => {
+  const due = new Date('2026-11-10T00:00:00Z');
+  const worked = { submissionId: 't', attempts: 1, status: 'reviewed' as const };
+
+  it('the progress map stays rectangular when the rows of two courses are mixed', () => {
+    const rows = [
+      pair({ studentId: 'x', studentName: 'X', courseId: 'c1', assignmentId: 'a1', assignmentTitle: 'One', dueAt: due, ...worked }),
+      pair({ studentId: 'x', studentName: 'X', courseId: 'c1', assignmentId: 'a2', assignmentTitle: 'Two', dueAt: new Date('2026-11-12T00:00:00Z') }),
+      pair({ studentId: 'y', studentName: 'Y', courseId: 'c2', assignmentId: 'a3', assignmentTitle: 'Three', dueAt: new Date('2026-11-11T00:00:00Z'), ...worked }),
+      pair({ studentId: 'y', studentName: 'Y', courseId: 'c2', assignmentId: 'a4', assignmentTitle: 'Four', dueAt: new Date('2026-11-20T00:00:00Z') }),
+    ];
+    const map = buildProgressMap(rows, fixedNow);
+    expect(map.assignments.map((a) => a.id)).toEqual(['a1', 'a3', 'a2', 'a4']);
+    expect(map.rows.map((r) => r.studentId)).toEqual(['x', 'y']);
+    for (const row of map.rows) expect(row.cells).toHaveLength(map.assignments.length);
+    // X has no row for the other course: filled with a neutral cell by deadline, not linked to anything.
+    const x = map.rows[0];
+    expect(x.cells[1]).toEqual({ status: 'missing', attempts: 0, isLate: false, closed: false, submissionId: null });
+    expect(x.cells[3]).toEqual({ status: 'upcoming', attempts: 0, isLate: false, closed: false, submissionId: null });
+    expect(x.cells[0]).toMatchObject({ status: 'reviewed', submissionId: 't' });
+    // The counts of a student only cover that student's own rows.
+    expect(x.counts.total).toBe(2);
+  });
+
+  it('rows without a deadline are ignored by the assignment breakdown and the progress map', () => {
+    const rows = [
+      pair({ assignmentId: 'a1', assignmentTitle: 'One', dueAt: due }),
+      pair({ assignmentId: 'a2', assignmentTitle: 'No deadline', dueAt: null }),
+    ];
+    expect(breakdownByAssignment(rows, fixedNow).map((a) => a.key)).toEqual(['a1']);
+    const map = buildProgressMap(rows, fixedNow);
+    expect(map.assignments.map((a) => a.id)).toEqual(['a1']);
+    expect(map.rows[0].cells).toHaveLength(1);
+  });
+
+  it('a waiting attempt without a time counts in the youngest bucket and does not make anything old', () => {
+    const aging = pendingAging([pair({ submissionId: 't', attempts: 1, status: 'submitted', submittedAt: null })], fixedNow);
+    expect(aging.total).toBe(1);
+    expect(aging.buckets.map((b) => b.count)).toEqual([1, 0, 0, 0]);
+    expect(aging.oldestHours).toBe(0);
+  });
+});
+
+describe('the two sets of definitions agree', () => {
+  it('computeStats (metrics) and countStatuses / pendingAging (insights) count the same pairs', async () => {
+    const rows = await loadPairs(admin);
+    const stats = computeStats(rows, now);
+    const counts = countStatuses(rows, now);
+    expect(stats.passed).toBe(counts.passed);
+    expect(stats.missing).toBe(counts.missing);
+    expect(counts.passed).toBeGreaterThan(0);
+    expect(counts.missing).toBeGreaterThan(0);
+    const aging = pendingAging(rows, now);
+    expect(aging.total).toBe(pendingReviews(rows).length);
+    expect(aging.total).toBeGreaterThan(0);
+  });
+});
+
 describe('fixture sanity', () => {
   it('the published assignments used above are the ones of the fixtures', async () => {
     const published = await db.select({ id: assignments.id }).from(assignments).where(eq(assignments.isPublished, true));
     expect(new Set(published.map((a) => a.id))).toEqual(new Set([w.hwA.id, w.hwB.id, w.openA.id]));
+  });
+});
+
+/**
+ * Kept last: this block adds a course of its own, which the counts of the tests above do not expect.
+ *
+ * Course D / group "A1" (the same name as the group of course A; nobody supervises it), HW D due 2 days ago
+ *   Frank · attempts at 50h and 30h; notes attached to attempt 1, written AFTER attempt 2: Sup2 at 28h, Admin at 26h → pending
+ *   Gina  · attempts at 60h and 50h; an old note without an attempt by Sup3 at 55h; passed by Sup1 at 40h on attempt 2;
+ *           reopened by staff; attempt 3 at 10h                                                               → passed, in the queue
+ *   Hana  · one attempt at 30h, passed at that same instant                                                   → passed
+ *   Ivy   · two attempts, passed, but the time of the pass was never recorded                                 → passed
+ */
+describe('answers attached to an attempt, and attempts uploaded after a pass', () => {
+  let d1: World['a1'];
+  let hwD: World['hwA'];
+  let frank: World['alice'];
+  let gina: World['alice'];
+  let hana: World['alice'];
+  let ivy: World['alice'];
+  let frankD: World['aliceA'];
+  let ginaD: World['aliceA'];
+
+  beforeAll(async () => {
+    const [courseD] = await db.insert(courses).values({ title: 'Course D' }).returning();
+    [d1] = await db.insert(groups).values({ courseId: courseD.id, name: 'A1' }).returning();
+    [hwD] = await db.insert(assignments).values({ courseId: courseD.id, title: 'HW D', dueAt: ago(48) }).returning();
+    frank = await makeUser('student', 'Frank');
+    gina = await makeUser('student', 'Gina');
+    hana = await makeUser('student', 'Hana');
+    ivy = await makeUser('student', 'Ivy');
+    await db.insert(groupStudents).values([frank, gina, hana, ivy].map((u) => ({ groupId: d1.id, courseId: courseD.id, studentId: u.id })));
+
+    [frankD] = await db.insert(submissions).values({ assignmentId: hwD.id, studentId: frank.id, submittedAt: ago(30) }).returning();
+    const frankFirst = await addAttempt(frankD.id, 1, ago(50));
+    await addAttempt(frankD.id, 2, ago(30));
+    await addEvent(frankD.id, 'feedback', w.s2.id, ago(28), frankFirst.id);
+    await addEvent(frankD.id, 'feedback', w.admin.id, ago(26), frankFirst.id);
+
+    [ginaD] = await db
+      .insert(submissions)
+      .values({ assignmentId: hwD.id, studentId: gina.id, submittedAt: ago(10), isPassed: true, passedAt: ago(40), passedBy: w.s1.id, participation: 'open' })
+      .returning();
+    await addAttempt(ginaD.id, 1, ago(60));
+    await addEvent(ginaD.id, 'feedback', w.s3.id, ago(55));
+    const ginaSecond = await addAttempt(ginaD.id, 2, ago(50));
+    await addEvent(ginaD.id, 'passed', w.s1.id, ago(40), ginaSecond.id);
+    await addEvent(ginaD.id, 'opened', w.s1.id, ago(12));
+    await addAttempt(ginaD.id, 3, ago(10));
+
+    const [hanaD] = await db
+      .insert(submissions)
+      .values({ assignmentId: hwD.id, studentId: hana.id, status: 'reviewed', submittedAt: ago(30), isPassed: true, passedAt: ago(30) })
+      .returning();
+    await addAttempt(hanaD.id, 1, ago(30));
+    const [ivyD] = await db
+      .insert(submissions)
+      .values({ assignmentId: hwD.id, studentId: ivy.id, status: 'reviewed', submittedAt: ago(30), isPassed: true })
+      .returning();
+    await addAttempt(ivyD.id, 1, ago(35));
+    await addAttempt(ivyD.id, 2, ago(30));
+  });
+
+  it('a note attached to attempt 1 but written after attempt 2 answers attempt 1; attempt 2 stays unanswered', async () => {
+    const times = await loadResponseTimes(admin, { groupId: d1.id }, 30, now);
+    // Frank's first attempt: 50h → 28h = 22 hours (by time alone the note would answer attempt 2 after 2 hours).
+    // Gina: the old note without an attempt answers attempt 1 by time (5 hours), the pass answers attempt 2 (10 hours).
+    // Unanswered: Frank's second attempt, Gina's third, and the attempts of Hana and Ivy.
+    expect(times.current.answered).toBe(3);
+    expect(times.current.medianHours).toBeCloseTo(10, 6);
+    expect(times.byGroup[d1.id].answered).toBe(3);
+    // Only the first answer of an attempt counts: the admin's later note on attempt 1 is not a second answer.
+    expect(new Set(Object.keys(times.byResponder))).toEqual(new Set([w.s1.id, w.s2.id, w.s3.id]));
+    expect(times.byResponder[w.s2.id]).toMatchObject({ name: 'Sup2', answered: 1 });
+    expect(times.byResponder[w.s2.id].medianHours).toBeCloseTo(22, 6);
+    expect(times.byResponder[w.s1.id]).toMatchObject({ name: 'Sup1', answered: 1 });
+    expect(times.byResponder[w.s1.id].medianHours).toBeCloseTo(10, 6);
+    expect(times.byResponder[w.s3.id]).toMatchObject({ name: 'Sup3', answered: 1 });
+    expect(times.byResponder[w.s3.id].medianHours).toBeCloseTo(5, 6);
+  });
+
+  it('an attached answer written after "now" is still ignored', async () => {
+    // As of 29 hours ago Frank's note (28h) did not exist yet: only Gina's two answers remain.
+    const earlier = await loadResponseTimes(admin, { groupId: d1.id }, 30, ago(29));
+    expect(earlier.current.answered).toBe(2);
+    expect(new Set(Object.keys(earlier.byResponder))).toEqual(new Set([w.s1.id, w.s3.id]));
+    // As of 27 hours ago the note of Sup2 is the answer; the admin's note comes an hour later.
+    const between = await loadResponseTimes(admin, { groupId: d1.id }, 30, ago(27));
+    expect(between.current.answered).toBe(3);
+    expect(between.byResponder[w.s2.id].medianHours).toBeCloseTo(22, 6);
+  });
+
+  it('attempts until pass stop at the pass, also from real rows', async () => {
+    const rows = await loadPairs(admin, { groupId: d1.id });
+    const of = (u: { id: string }) => rows.find((r) => r.studentId === u.id) as PairRow;
+    expect(rows).toHaveLength(4);
+    // Gina passed on her second attempt; the third one came after staff reopened the thread.
+    expect(of(gina)).toMatchObject({ attempts: 3, passedAttempts: 2, isPassed: true, status: 'submitted' });
+    expect(of(frank)).toMatchObject({ attempts: 2, passedAttempts: null, isPassed: false });
+    // An attempt uploaded at the very instant of the pass counts.
+    expect(of(hana)).toMatchObject({ attempts: 1, passedAttempts: 1, isPassed: true });
+    // Without the time of the pass the number is unknown and every attempt counts.
+    expect(of(ivy)).toMatchObject({ attempts: 2, passedAttempts: null, isPassed: true });
+    expect(attemptsToPass(rows).map((b) => b.count)).toEqual([1, 2, 0, 0, 0]);
+    const [assignment] = breakdownByAssignment(rows, now);
+    expect(assignment.assignmentId).toBe(hwD.id);
+    expect(assignment.avgAttemptsToPass).toBeCloseTo(5 / 3, 6);
+    expect(assignment.counts).toEqual({ passed: 3, reviewed: 0, pending: 1, missing: 0, upcoming: 0, total: 4 });
+    // The map still shows every attempt of the thread, and the reopened thread is in the review queue.
+    const map = buildProgressMap(rows, now);
+    expect(map.rows.find((r) => r.studentId === gina.id)?.cells[0]).toMatchObject({ status: 'passed', attempts: 3, submissionId: ginaD.id });
+    expect(pendingAging(rows, now).total).toBe(2);
+    expect(workStatus(of(frank), now)).toBe('pending');
+  });
+
+  it('the feed names the course when two groups share a name', async () => {
+    const items = await loadRecentActivity(admin, {}, 200);
+    const namedA1 = items.filter((i) => i.groupName === 'A1');
+    expect(new Set(namedA1.map((i) => i.courseTitle))).toEqual(new Set(['Course A', 'Course D']));
+    const own = await loadRecentActivity(admin, { groupId: d1.id }, 200);
+    // Attempts: Frank 2, Gina 3, Hana 1, Ivy 2; staff events: Frank 2, Gina 3.
+    expect(own).toHaveLength(13);
+    expect(own.every((i) => i.groupName === 'A1' && i.courseTitle === 'Course D' && i.assignmentTitle === 'HW D')).toBe(true);
+    expect(new Set(own.map((i) => i.studentId))).toEqual(new Set([frank.id, gina.id, hana.id, ivy.id]));
+    // Nobody supervises the group of course D: supervisors of the other "A1" never see it.
+    const s1 = await loadRecentActivity(sup(w.s1), {}, 200);
+    expect(s1.some((i) => i.courseTitle === 'Course D')).toBe(false);
+    expect(await loadAttemptTrend(sup(w.s1), { groupId: d1.id }, now, 30)).toEqual({ current: 0, previous: 0, changePct: null });
+    expect(await loadAttemptTrend(admin, { groupId: d1.id }, now, 30)).toEqual({ current: 8, previous: 0, changePct: null });
   });
 });
