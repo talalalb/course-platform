@@ -11,6 +11,7 @@ import { db } from '@/lib/db';
 import {
   assignmentFiles,
   assignments,
+  courses,
   groupStudents,
   groupSupervisors,
   groups,
@@ -18,6 +19,7 @@ import {
   submissions,
 } from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/sessions';
+import { isUuid } from '@/lib/validation';
 
 type Viewer = Pick<SessionUser, 'id' | 'role'>;
 
@@ -123,4 +125,39 @@ export async function getViewableAssignmentFile(viewer: Viewer, fileId: string) 
   if (!file) return null;
   const assignment = await getViewableAssignment(viewer, file.assignmentId);
   return assignment ? file : null;
+}
+
+/** A course a staff member may open in the dashboards; null for everyone else (callers answer 404). */
+export async function getStaffViewableCourse(
+  viewer: Viewer,
+  courseId: string,
+): Promise<{ id: string; title: string; description: string } | null> {
+  if (viewer.role !== 'admin' && viewer.role !== 'supervisor') return null;
+  if (!isUuid(courseId)) return null;
+  const [course] = await db
+    .select({ id: courses.id, title: courses.title, description: courses.description })
+    .from(courses)
+    .where(eq(courses.id, courseId))
+    .limit(1);
+  if (!course) return null;
+  if (viewer.role === 'supervisor' && !(await supervisedCourseIds(viewer.id)).includes(course.id)) return null;
+  return course;
+}
+
+/** A group a staff member may open in the dashboards: any group for the admin, own groups for a supervisor. */
+export async function getStaffViewableGroup(
+  viewer: Viewer,
+  groupId: string,
+): Promise<{ id: string; name: string; courseId: string; courseTitle: string } | null> {
+  if (viewer.role !== 'admin' && viewer.role !== 'supervisor') return null;
+  if (!isUuid(groupId)) return null;
+  const [group] = await db
+    .select({ id: groups.id, name: groups.name, courseId: groups.courseId, courseTitle: courses.title })
+    .from(groups)
+    .innerJoin(courses, eq(courses.id, groups.courseId))
+    .where(eq(groups.id, groupId))
+    .limit(1);
+  if (!group) return null;
+  if (viewer.role === 'supervisor' && !(await supervisedGroupIds(viewer.id)).includes(group.id)) return null;
+  return group;
 }
