@@ -3,7 +3,7 @@ import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { toCsv } from '@/lib/csv';
 import { computeStats, needsAttention, summarizeByStudent, type PairRow } from '@/lib/metrics';
 import { utcToZonedInput, zonedLocalToUtc } from '@/lib/time';
-import { canStillSubmit } from '@/lib/submissions';
+import { canAddAttempt } from '@/lib/submissions';
 
 describe('passwords', () => {
   it('verifies the right password only', async () => {
@@ -41,16 +41,30 @@ describe('CSV export', () => {
   });
 });
 
-describe('deadline rules', () => {
+describe('who may add an attempt', () => {
   const now = new Date('2026-11-02T12:00:00Z');
-  it('allows on-time work, marks late work, blocks reviewed or closed work', () => {
-    expect(canStillSubmit({ dueAt: new Date('2026-11-03T00:00:00Z'), allowLate: false }, null, now)).toEqual({ ok: true, late: false });
-    expect(canStillSubmit({ dueAt: new Date('2026-11-01T00:00:00Z'), allowLate: true }, null, now)).toEqual({ ok: true, late: true });
-    expect(canStillSubmit({ dueAt: new Date('2026-11-01T00:00:00Z'), allowLate: false }, null, now).ok).toBe(false);
-    expect(canStillSubmit({ dueAt: new Date('2026-11-03T00:00:00Z'), allowLate: true }, { status: 'reviewed' }, now).ok).toBe(false);
-    expect(
-      canStillSubmit({ dueAt: new Date('2026-11-01T00:00:00Z'), allowLate: false }, { status: 'submitted', isLate: false, reopened: true }, now),
-    ).toEqual({ ok: true, late: false });
+  const open = { dueAt: new Date('2026-11-03T00:00:00Z'), allowLate: false };
+  const pastNoLate = { dueAt: new Date('2026-11-01T00:00:00Z'), allowLate: false };
+  const pastLate = { dueAt: new Date('2026-11-01T00:00:00Z'), allowLate: true };
+  const t = (o: Partial<{ participation: 'default' | 'open' | 'closed'; isPassed: boolean; attemptCount: number }>) => ({
+    participation: 'default' as const,
+    isPassed: false,
+    attemptCount: 0,
+    ...o,
+  });
+  it('first attempt follows the deadline', () => {
+    expect(canAddAttempt(open, null, now)).toEqual({ ok: true, late: false });
+    expect(canAddAttempt(pastLate, null, now)).toEqual({ ok: true, late: true });
+    expect(canAddAttempt(pastNoLate, null, now).ok).toBe(false);
+  });
+  it('revisions are always allowed and never late', () => {
+    expect(canAddAttempt(pastNoLate, t({ attemptCount: 1 }), now)).toEqual({ ok: true, late: false });
+  });
+  it('staff decisions and pass win', () => {
+    expect(canAddAttempt(open, t({ participation: 'closed' }), now).ok).toBe(false);
+    expect(canAddAttempt(pastNoLate, t({ participation: 'open' }), now)).toEqual({ ok: true, late: true });
+    expect(canAddAttempt(open, t({ isPassed: true, attemptCount: 2 }), now).ok).toBe(false);
+    expect(canAddAttempt(open, t({ isPassed: true, attemptCount: 2, participation: 'open' }), now).ok).toBe(true);
   });
 });
 
@@ -66,27 +80,32 @@ describe('dashboard numbers', () => {
     assignmentTitle: 'A',
     submittedAt: null,
     reviewedBy: null,
+    participation: null,
   };
   const past = new Date('2026-10-01T00:00:00Z');
   const future = new Date('2026-12-01T00:00:00Z');
   const now = new Date('2026-11-02T00:00:00Z');
   const rows: PairRow[] = [
-    { ...base, studentId: 's1', assignmentId: 'a1', dueAt: past, submissionId: 'x1', status: 'reviewed', isLate: false, grade: 15 },
-    { ...base, studentId: 's1', assignmentId: 'a2', dueAt: past, submissionId: null, status: null, isLate: null, grade: null },
-    { ...base, studentId: 's1', assignmentId: 'a3', dueAt: future, submissionId: 'x3', status: 'submitted', isLate: false, grade: null },
-    { ...base, studentId: 's2', assignmentId: 'a1', dueAt: past, submissionId: 'x4', status: 'submitted', isLate: true, grade: null },
-    { ...base, studentId: 's2', assignmentId: 'a2', dueAt: past, submissionId: 'x5', status: 'reviewed', isLate: false, grade: 10 },
-    { ...base, studentId: 's3', assignmentId: null, dueAt: null, submissionId: null, status: null, isLate: null, grade: null },
+    { ...base, studentId: 's1', assignmentId: 'a1', dueAt: past, submissionId: 'x1', attempts: 2, status: 'reviewed', isLate: false, isPassed: true, grade: 15 },
+    { ...base, studentId: 's1', assignmentId: 'a2', dueAt: past, submissionId: null, attempts: 0, status: null, isLate: null, isPassed: false, grade: null },
+    { ...base, studentId: 's1', assignmentId: 'a3', dueAt: future, submissionId: 'x3', attempts: 1, status: 'submitted', isLate: false, isPassed: false, grade: null },
+    { ...base, studentId: 's2', assignmentId: 'a1', dueAt: past, submissionId: 'x4', attempts: 1, status: 'submitted', isLate: true, isPassed: false, grade: null },
+    { ...base, studentId: 's2', assignmentId: 'a2', dueAt: past, submissionId: 'x5', attempts: 1, status: 'reviewed', isLate: false, isPassed: false, grade: 10 },
+    // A thread opened by staff with no upload yet still counts as missing.
+    { ...base, studentId: 's3', assignmentId: 'a1', dueAt: past, submissionId: 'x6', attempts: 0, status: 'reviewed', isLate: false, isPassed: false, grade: null },
+    { ...base, studentId: 's4', assignmentId: null, dueAt: null, submissionId: null, attempts: 0, status: null, isLate: null, isPassed: false, grade: null },
   ];
 
   it('computes rates, missing work and averages from due assignments only', () => {
     const s = computeStats(rows, now);
-    expect(s.due).toBe(4);
+    expect(s.due).toBe(5);
     expect(s.submittedDue).toBe(3);
-    expect(s.submissionRate).toBe(75);
-    expect(s.missing).toBe(1);
+    expect(s.submissionRate).toBe(60);
+    expect(s.missing).toBe(2);
     expect(s.late).toBe(1);
     expect(s.pending).toBe(2);
+    expect(s.reviewed).toBe(2);
+    expect(s.passed).toBe(1);
     expect(s.averageGrade).toBe(62.5); // (75% + 50%) / 2
   });
 
@@ -95,6 +114,7 @@ describe('dashboard numbers', () => {
     const flagged = needsAttention(students).map((x) => x.studentId);
     expect(flagged).toContain('s1'); // missing a2
     expect(flagged).toContain('s2'); // average 50%
-    expect(flagged).not.toContain('s3');
+    expect(flagged).toContain('s3'); // missing a1 even though staff opened it
+    expect(flagged).not.toContain('s4');
   });
 });

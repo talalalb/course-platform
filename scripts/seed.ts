@@ -6,7 +6,7 @@
  */
 import 'dotenv/config';
 import path from 'node:path';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import sharp from 'sharp';
 import { db, getPool } from '@/lib/db';
@@ -17,7 +17,8 @@ import {
   groupStudents,
   groupSupervisors,
   groups,
-  reviews,
+  submissionAttempts,
+  submissionEvents,
   submissionFiles,
   submissions,
   users,
@@ -194,59 +195,178 @@ export async function loadDemoData(password: string) {
   const brief = await storeFile('attachments', await makePdf(['Assignment brief', 'Logo design for a coffee shop', 'Use two colours only.']), 'pdf');
   await db.insert(assignmentFiles).values({ assignmentId: d1.id, originalName: 'وصف-الواجب.pdf', ...brief });
 
-  type Plan = {
-    assignment: typeof p1;
-    student: (typeof students)[number];
-    daysBeforeDue: number;
-    review?: { grade: number; feedback: string; note: string; by: typeof khalid };
-    pdf?: boolean;
-  };
-  const plans: Plan[] = [
-    { assignment: p1, student: S.abdullah, daysBeforeDue: 2, review: { grade: 92, feedback: 'عمل ممتاز وتنظيم واضح للكود. انتبه لتسمية المتغيرات بالإنجليزية.', note: 'من أفضل الطلاب في المجموعة.', by: noura } },
-    { assignment: p1, student: S.sara, daysBeforeDue: 1, review: { grade: 78, feedback: 'الحل صحيح، لكن ينقصه التعامل مع الإدخال غير الرقمي.', note: 'تحتاج متابعة في معالجة الأخطاء.', by: khalid }, pdf: true },
-    { assignment: p1, student: S.lama, daysBeforeDue: 3, review: { grade: 85, feedback: 'جيد جداً. أضف تعليقات توضيحية.', note: '', by: khalid } },
-    { assignment: p1, student: S.omar, daysBeforeDue: -1, review: { grade: 55, feedback: 'الحل غير مكتمل، راجع شرط الفئة الأخيرة.', note: 'سلّم متأخراً وتكرر الخطأ نفسه، يحتاج جلسة مراجعة.', by: khalid } },
-    { assignment: p1, student: S.hessa, daysBeforeDue: 1, review: { grade: 88, feedback: 'ممتاز.', note: '', by: khalid } },
-    { assignment: p2, student: S.abdullah, daysBeforeDue: 1 },
-    { assignment: p2, student: S.sara, daysBeforeDue: 0.5, pdf: true },
-    { assignment: p2, student: S.lama, daysBeforeDue: 1, review: { grade: 90, feedback: 'حل أنيق ومختصر.', note: '', by: khalid } },
-    { assignment: p2, student: S.hessa, daysBeforeDue: -0.5 },
-    { assignment: p3, student: S.abdullah, daysBeforeDue: 4 },
-    { assignment: d1, student: S.reem, daysBeforeDue: 1, review: { grade: 18, feedback: 'فكرة جميلة واستخدام موفق للألوان.', note: '', by: fahad }, pdf: true },
-    { assignment: d1, student: S.yousef, daysBeforeDue: 0.2, review: { grade: 11, feedback: 'الشعار مزدحم بالتفاصيل؛ جرّب التبسيط.', note: 'مستواه أقل من المتوقع، نتابعه.', by: fahad } },
-    { assignment: d1, student: S.abdullah, daysBeforeDue: 2 },
-    { assignment: d1, student: S.maha, daysBeforeDue: -2 },
+  type Person = (typeof students)[number];
+  type Step =
+    | { kind: 'attempt'; daysBeforeDue: number; note?: string; pdf?: boolean }
+    | { kind: 'feedback' | 'internal'; by: Person; body: string }
+    | { kind: 'pass'; by: Person; grade?: number }
+    | { kind: 'grade'; by: Person; grade: number }
+    | { kind: 'close'; by: Person };
+  type Story = { assignment: typeof p1; student: Person; steps: Step[] };
+
+  // Each story shows how a piece of work evolved: attempts, notes, internal notes, pass, closing.
+  const stories: Story[] = [
+    {
+      assignment: p1,
+      student: S.abdullah,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 2, note: 'أرفقت لقطة شاشة للتشغيل.' },
+        { kind: 'feedback', by: noura, body: 'عمل ممتاز وتنظيم واضح للكود. انتبه لتسمية المتغيرات بالإنجليزية.' },
+        { kind: 'internal', by: noura, body: 'من أفضل الطلاب في المجموعة.' },
+        { kind: 'pass', by: noura, grade: 92 },
+      ],
+    },
+    {
+      assignment: p1,
+      student: S.sara,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 1, pdf: true },
+        { kind: 'feedback', by: khalid, body: 'الحل صحيح، لكن ينقصه التعامل مع الإدخال غير الرقمي. عدّل وأرسل محاولة جديدة.' },
+        { kind: 'internal', by: khalid, body: 'تحتاج متابعة في معالجة الأخطاء.' },
+        { kind: 'attempt', daysBeforeDue: -1, note: 'أضفت التحقق من أن المدخل رقم.' },
+        { kind: 'feedback', by: khalid, body: 'تحسن واضح، أحسنتِ.' },
+        { kind: 'pass', by: khalid, grade: 85 },
+      ],
+    },
+    {
+      assignment: p1,
+      student: S.lama,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 3 },
+        { kind: 'feedback', by: khalid, body: 'جيد جداً. أضف تعليقات توضيحية ثم أرسل محاولة جديدة.' },
+        { kind: 'grade', by: khalid, grade: 80 },
+      ],
+    },
+    {
+      assignment: p1,
+      student: S.omar,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: -1 },
+        { kind: 'feedback', by: khalid, body: 'الحل غير مكتمل، راجع شرط الفئة الأخيرة.' },
+        { kind: 'internal', by: khalid, body: 'سلّم متأخراً وتكرر الخطأ نفسه، يحتاج جلسة مراجعة.' },
+        { kind: 'close', by: khalid },
+      ],
+    },
+    {
+      assignment: p1,
+      student: S.hessa,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 1 },
+        { kind: 'feedback', by: khalid, body: 'ممتاز.' },
+        { kind: 'pass', by: khalid, grade: 88 },
+      ],
+    },
+    { assignment: p2, student: S.abdullah, steps: [{ kind: 'attempt', daysBeforeDue: 1 }] },
+    {
+      assignment: p2,
+      student: S.sara,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 1.5, pdf: true },
+        { kind: 'feedback', by: noura, body: 'الحلقة الداخلية تبدأ من 0؛ يجب أن تبدأ من 1.' },
+        { kind: 'attempt', daysBeforeDue: 0.5, note: 'صححت بداية الحلقة.' },
+      ],
+    },
+    {
+      assignment: p2,
+      student: S.lama,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 1 },
+        { kind: 'feedback', by: khalid, body: 'حل أنيق ومختصر.' },
+        { kind: 'pass', by: khalid, grade: 90 },
+      ],
+    },
+    { assignment: p2, student: S.hessa, steps: [{ kind: 'attempt', daysBeforeDue: -0.5 }] },
+    { assignment: p3, student: S.abdullah, steps: [{ kind: 'attempt', daysBeforeDue: 6, note: 'نسخة أولى.' }] },
+    {
+      assignment: d1,
+      student: S.reem,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 1, pdf: true },
+        { kind: 'feedback', by: fahad, body: 'فكرة جميلة واستخدام موفق للألوان.' },
+        { kind: 'pass', by: fahad, grade: 18 },
+      ],
+    },
+    {
+      assignment: d1,
+      student: S.yousef,
+      steps: [
+        { kind: 'attempt', daysBeforeDue: 0.2 },
+        { kind: 'feedback', by: fahad, body: 'الشعار مزدحم بالتفاصيل؛ جرّب التبسيط.' },
+        { kind: 'internal', by: fahad, body: 'مستواه أقل من المتوقع، نتابعه.' },
+        { kind: 'grade', by: fahad, grade: 11 },
+        { kind: 'attempt', daysBeforeDue: -1, note: 'بسّطت الشعار واستخدمت لونين فقط.' },
+      ],
+    },
+    { assignment: d1, student: S.abdullah, steps: [{ kind: 'attempt', daysBeforeDue: 2 }] },
+    { assignment: d1, student: S.maha, steps: [{ kind: 'attempt', daysBeforeDue: -2 }] },
   ];
 
   const colors = ['#4f46e5', '#059669', '#d97706', '#dc2626', '#0891b2'];
-  for (const [i, plan] of plans.entries()) {
-    const submittedAt = new Date(plan.assignment.dueAt.getTime() - plan.daysBeforeDue * DAY);
-    const [sub] = await db
+  const latestAllowed = Date.now() - 60 * 60 * 1000;
+  let fileCounter = 0;
+  for (const story of stories) {
+    const due = story.assignment.dueAt.getTime();
+    let clock = 0;
+    let number = 0;
+    let latestAttemptId: string | null = null;
+    const [thread] = await db
       .insert(submissions)
-      .values({
-        assignmentId: plan.assignment.id,
-        studentId: plan.student.id,
-        note: i % 3 === 0 ? 'أرفقت لقطة شاشة للتشغيل.' : '',
-        isLate: submittedAt > plan.assignment.dueAt,
-        submittedAt,
-        status: plan.review ? 'reviewed' : 'submitted',
-      })
-      .returning();
-    const png = await storeFile('submissions', await makePng(`Solution ${i + 1}`, colors[i % colors.length]), 'png');
-    await db.insert(submissionFiles).values({ submissionId: sub.id, originalName: `حل-${i + 1}.png`, ...png });
-    if (plan.pdf) {
-      const pdf = await storeFile('submissions', await makePdf(['Student solution', `Submission #${i + 1}`, 'Demo file generated for the prototype.']), 'pdf');
-      await db.insert(submissionFiles).values({ submissionId: sub.id, originalName: `الحل-${i + 1}.pdf`, ...pdf });
-    }
-    if (plan.review) {
-      await db.insert(reviews).values({
-        submissionId: sub.id,
-        grade: plan.review.grade,
-        feedback: plan.review.feedback,
-        internalNote: plan.review.note,
-        reviewedBy: plan.review.by.id,
-        reviewedAt: new Date(submittedAt.getTime() + DAY),
-      });
+      .values({ assignmentId: story.assignment.id, studentId: story.student.id, status: 'reviewed' })
+      .returning({ id: submissions.id });
+    for (const step of story.steps) {
+      if (step.kind === 'attempt') {
+        clock = Math.min(due - step.daysBeforeDue * DAY, latestAllowed);
+        number += 1;
+        const at = new Date(clock);
+        const isLate = number === 1 && clock > due;
+        const [attempt] = await db
+          .insert(submissionAttempts)
+          .values({ submissionId: thread.id, number, note: step.note ?? '', isLate, submittedAt: at })
+          .returning({ id: submissionAttempts.id });
+        latestAttemptId = attempt.id;
+        fileCounter += 1;
+        const png = await storeFile('submissions', await makePng(`Attempt ${number} - #${fileCounter}`, colors[fileCounter % colors.length]), 'png');
+        await db.insert(submissionFiles).values({ submissionId: thread.id, attemptId: attempt.id, originalName: `حل-${fileCounter}.png`, ...png });
+        if (step.pdf) {
+          const pdf = await storeFile('submissions', await makePdf(['Student solution', `Attempt ${number}`, 'Demo file generated for the prototype.']), 'pdf');
+          await db.insert(submissionFiles).values({ submissionId: thread.id, attemptId: attempt.id, originalName: `الحل-${fileCounter}.pdf`, ...pdf });
+        }
+        await db
+          .update(submissions)
+          .set({ status: 'submitted', submittedAt: at, ...(number === 1 ? { isLate } : {}) })
+          .where(eq(submissions.id, thread.id));
+        continue;
+      }
+      clock = Math.min(clock + DAY / 2, latestAllowed);
+      const at = new Date(clock);
+      if (step.kind === 'feedback' || step.kind === 'internal') {
+        await db.insert(submissionEvents).values({
+          submissionId: thread.id,
+          attemptId: latestAttemptId,
+          authorId: step.by.id,
+          kind: step.kind,
+          body: step.body,
+          createdAt: at,
+        });
+        if (step.kind === 'feedback') await db.update(submissions).set({ status: 'reviewed' }).where(eq(submissions.id, thread.id));
+      } else if (step.kind === 'pass') {
+        await db
+          .update(submissions)
+          .set({
+            isPassed: true,
+            passedAt: at,
+            passedBy: step.by.id,
+            status: 'reviewed',
+            ...(step.grade !== undefined ? { grade: step.grade, gradedBy: step.by.id, gradedAt: at } : {}),
+          })
+          .where(eq(submissions.id, thread.id));
+        await db.insert(submissionEvents).values({ submissionId: thread.id, attemptId: latestAttemptId, authorId: step.by.id, kind: 'passed', createdAt: at });
+      } else if (step.kind === 'grade') {
+        await db.update(submissions).set({ grade: step.grade, gradedBy: step.by.id, gradedAt: at }).where(eq(submissions.id, thread.id));
+      } else if (step.kind === 'close') {
+        await db.update(submissions).set({ participation: 'closed' }).where(eq(submissions.id, thread.id));
+        await db.insert(submissionEvents).values({ submissionId: thread.id, authorId: step.by.id, kind: 'closed', createdAt: at });
+      }
     }
   }
   void d2;

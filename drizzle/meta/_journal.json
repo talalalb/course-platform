@@ -22,6 +22,20 @@
       "when": 1793616656588,
       "tag": "0002_stored_files",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795928981930,
+      "tag": "0003_cumulative_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795929001044,
+      "tag": "0004_drop_old_review_model",
+      "breakpoints": true
     }
   ]
 }

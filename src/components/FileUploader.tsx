@@ -92,6 +92,7 @@ export function FileUploader({
         return;
       }
       setFiles([]);
+      setNote('');
       setDone(data.message ?? 'تم الرفع بنجاح');
       router.refresh();
     } catch {

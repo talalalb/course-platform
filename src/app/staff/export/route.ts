@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   );
 
   const rows: (string | number | null)[][] = [
-    ['الطالب', 'البريد الإلكتروني', 'الدورة', 'المجموعة', 'الواجبات المستحقة', 'المسلَّمة منها', 'متأخر', 'لم يُسلِّم', 'بانتظار التصحيح', 'نسبة التسليم %', 'متوسط الدرجات %'],
+    ['الطالب', 'البريد الإلكتروني', 'الدورة', 'المجموعة', 'الواجبات المستحقة', 'المسلَّمة منها', 'متأخر', 'لم يُسلِّم', 'بانتظار المراجعة', 'مجتاز', 'نسبة التسليم %', 'متوسط الدرجات %'],
     ...students.map((s) => [
       s.studentName,
       s.studentEmail,
@@ -28,6 +28,7 @@ export async function GET(request: Request) {
       s.late,
       s.missing,
       s.pending,
+      s.passed,
       s.submissionRate === null ? '' : Math.round(s.submissionRate),
       s.averageGrade === null ? '' : Math.round(s.averageGrade * 10) / 10,
     ]),

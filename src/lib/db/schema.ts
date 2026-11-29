@@ -17,6 +17,10 @@ import {
 
 export const roleEnum = pgEnum('user_role', ['admin', 'supervisor', 'student']);
 export const submissionStatusEnum = pgEnum('submission_status', ['submitted', 'reviewed']);
+// Whether a student may add attempts: 'default' follows the deadline rules, 'open' / 'closed' are set by staff.
+export const participationEnum = pgEnum('submission_participation', ['default', 'open', 'closed']);
+// Timeline entries written by staff. 'internal' entries are never shown to the student.
+export const eventKindEnum = pgEnum('submission_event_kind', ['feedback', 'internal', 'passed', 'unpassed', 'closed', 'opened']);
 
 export type Role = (typeof roleEnum.enumValues)[number];
 
@@ -177,15 +181,58 @@ export const submissions = pgTable(
     studentId: uuid('student_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    note: text('note').notNull().default(''),
+    // 'submitted' = the latest attempt waits for staff; 'reviewed' = staff responded to it.
     status: submissionStatusEnum('status').notNull().default('submitted'),
+    // Lateness of the first attempt (later attempts are revisions).
     isLate: boolean('is_late').notNull().default(false),
+    // Time of the latest attempt.
     submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
+    isPassed: boolean('is_passed').notNull().default(false),
+    passedAt: timestamp('passed_at', { withTimezone: true }),
+    passedBy: uuid('passed_by').references(() => users.id, { onDelete: 'set null' }),
+    participation: participationEnum('participation').notNull().default('default'),
+    // Optional grade: staff only, never shown to the student.
+    grade: doublePrecision('grade'),
+    gradedBy: uuid('graded_by').references(() => users.id, { onDelete: 'set null' }),
+    gradedAt: timestamp('graded_at', { withTimezone: true }),
   },
   (t) => [
     uniqueIndex('submissions_assignment_student_unique').on(t.assignmentId, t.studentId),
     index('submissions_student_idx').on(t.studentId),
   ],
+);
+
+// Every upload is kept as a numbered attempt; nothing is replaced.
+export const submissionAttempts = pgTable(
+  'submission_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id')
+      .notNull()
+      .references(() => submissions.id, { onDelete: 'cascade' }),
+    number: integer('number').notNull(),
+    note: text('note').notNull().default(''),
+    isLate: boolean('is_late').notNull().default(false),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('submission_attempts_submission_number_unique').on(t.submissionId, t.number)],
+);
+
+// Staff notes and events on a submission thread (feedback, internal notes, pass, open/close).
+export const submissionEvents = pgTable(
+  'submission_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id')
+      .notNull()
+      .references(() => submissions.id, { onDelete: 'cascade' }),
+    attemptId: uuid('attempt_id').references(() => submissionAttempts.id, { onDelete: 'set null' }),
+    authorId: uuid('author_id').references(() => users.id, { onDelete: 'set null' }),
+    kind: eventKindEnum('kind').notNull(),
+    body: text('body').notNull().default(''),
+    createdAt: createdAt(),
+  },
+  (t) => [index('submission_events_submission_idx').on(t.submissionId, t.createdAt)],
 );
 
 export const submissionFiles = pgTable(
@@ -195,26 +242,17 @@ export const submissionFiles = pgTable(
     submissionId: uuid('submission_id')
       .notNull()
       .references(() => submissions.id, { onDelete: 'cascade' }),
+    attemptId: uuid('attempt_id')
+      .notNull()
+      .references(() => submissionAttempts.id, { onDelete: 'cascade' }),
     storageKey: text('storage_key').notNull(),
     originalName: text('original_name').notNull(),
     mimeType: text('mime_type').notNull(),
     sizeBytes: integer('size_bytes').notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index('submission_files_submission_idx').on(t.submissionId)],
+  (t) => [index('submission_files_submission_idx').on(t.submissionId), index('submission_files_attempt_idx').on(t.attemptId)],
 );
-
-// Grade and internal note are staff-only. The feedback field is the only part a student may read.
-export const reviews = pgTable('reviews', {
-  submissionId: uuid('submission_id')
-    .primaryKey()
-    .references(() => submissions.id, { onDelete: 'cascade' }),
-  grade: doublePrecision('grade').notNull(),
-  feedback: text('feedback').notNull().default(''),
-  internalNote: text('internal_note').notNull().default(''),
-  reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
-  reviewedAt: timestamp('reviewed_at', { withTimezone: true }).notNull().defaultNow(),
-});
 
 // One-time links the admin creates when a user forgets their password.
 export const passwordResets = pgTable(

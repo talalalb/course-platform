@@ -3,13 +3,14 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { asc, eq } from 'drizzle-orm';
 import { FileUploader } from '@/components/FileUploader';
+import { Timeline } from '@/components/Timeline';
 import { Badge, Card, FileName, Notice, PageHeader, SubmissionStatusBadge } from '@/components/ui';
 import { requireRole } from '@/lib/auth/current-user';
 import { getViewableAssignment } from '@/lib/authz';
 import { db } from '@/lib/db';
 import { assignmentFiles, courses } from '@/lib/db/schema';
-import { formatBytes, formatDateTime } from '@/lib/format';
-import { canStillSubmit, getOwnSubmission } from '@/lib/submissions';
+import { formatDateTime } from '@/lib/format';
+import { canAddAttempt, getOwnThread } from '@/lib/submissions';
 import { isUuid } from '@/lib/validation';
 
 export const metadata: Metadata = { title: 'الواجب' };
@@ -24,12 +25,16 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
   const [course, attachments, mine] = await Promise.all([
     db.query.courses.findFirst({ where: eq(courses.id, assignment.courseId), columns: { title: true } }),
     db.select().from(assignmentFiles).where(eq(assignmentFiles.assignmentId, assignment.id)).orderBy(asc(assignmentFiles.createdAt)),
-    getOwnSubmission(student.id, assignment.id),
+    // Never includes the grade or internal notes.
+    getOwnThread(student.id, assignment.id),
   ]);
   const now = new Date();
-  // A submission that was reviewed and then reopened by staff can be uploaded again regardless of the deadline.
-  const reopened = mine?.status === 'submitted' && mine.reviewedAt !== null;
-  const check = canStillSubmit(assignment, mine ? { status: mine.status, isLate: mine.isLate, reopened } : null);
+  const attempts = mine?.attempts ?? [];
+  const check = canAddAttempt(
+    assignment,
+    mine ? { participation: mine.participation, isPassed: mine.isPassed, attemptCount: attempts.length } : null,
+    now,
+  );
 
   return (
     <>
@@ -65,41 +70,31 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
             ) : null}
           </Card>
 
-          {mine?.status === 'reviewed' ? (
-            <Card title="تعليق المشرف">
-              {mine.feedback ? <p className="whitespace-pre-wrap text-sm leading-7">{mine.feedback}</p> : <p className="text-sm text-gray-500">تم تصحيح حلك.</p>}
-              <p className="mt-3 text-xs text-gray-400">{formatDateTime(mine.reviewedAt)}</p>
+          {mine?.isPassed ? <Notice tone="success">أحسنت! اجتزت هذا الواجب ✓</Notice> : null}
+
+          {attempts.length > 0 || (mine?.events.length ?? 0) > 0 ? (
+            <Card title={`محاولاتك وملاحظات المشرف (${attempts.length} محاولة)`}>
+              <Timeline attempts={attempts} events={mine?.events ?? []} audience="student" />
             </Card>
           ) : null}
 
           {check.ok ? (
-            <Card title={mine ? 'تعديل الحل' : 'تسليم الحل'}>
-              {reopened ? (
-                <div className="mb-4">
-                  <Notice tone="success">أعاد المشرف فتح التسليم لك؛ يمكنك رفع حل جديد.</Notice>
-                </div>
-              ) : check.late ? (
+            <Card title={attempts.length > 0 ? `إضافة محاولة جديدة (المحاولة ${attempts.length + 1})` : 'تسليم الحل'}>
+              {check.late ? (
                 <div className="mb-4">
                   <Notice tone="warn">انتهى الموعد، وسيظهر تسليمك على أنه «متأخر».</Notice>
                 </div>
               ) : null}
-              {mine?.feedback ? (
-                <div className="mb-4">
-                  <Notice tone="info">
-                    <div className="mb-1 font-semibold">ملاحظات المشرف السابقة</div>
-                    <p className="whitespace-pre-wrap">{mine.feedback}</p>
-                  </Notice>
-                </div>
+              {attempts.length > 0 ? (
+                <p className="mb-3 text-sm text-gray-600">محاولاتك السابقة تبقى محفوظة كما هي؛ المحاولة الجديدة تُضاف بعدها.</p>
               ) : null}
               <FileUploader
                 endpoint={`/api/assignments/${assignment.id}/submission`}
-                submitLabel={mine ? 'استبدال الحل' : 'تسليم الحل'}
+                submitLabel={attempts.length > 0 ? 'إضافة المحاولة' : 'تسليم الحل'}
                 withNote
-                initialNote={mine?.note ?? ''}
-                replaceWarning={mine ? 'سيتم استبدال ملفاتك السابقة بالملفات الجديدة. متابعة؟' : undefined}
               />
             </Card>
-          ) : mine?.status === 'reviewed' ? null : (
+          ) : mine?.isPassed ? null : (
             <Notice tone="error">{check.reason}</Notice>
           )}
         </div>
@@ -114,43 +109,39 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-gray-500">الحالة</dt>
                 <dd>
-                  <SubmissionStatusBadge status={mine?.status ?? null} isLate={mine?.isLate} dueAt={assignment.dueAt} now={now} />
+                  <SubmissionStatusBadge
+                    attempts={attempts.length}
+                    status={mine?.status ?? null}
+                    isLate={mine?.isLate}
+                    isPassed={mine?.isPassed}
+                    participation={mine?.participation}
+                    dueAt={assignment.dueAt}
+                    now={now}
+                    audience="student"
+                  />
                 </dd>
               </div>
-              {mine ? (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-gray-500">عدد المحاولات</dt>
+                <dd>{attempts.length}</dd>
+              </div>
+              {attempts.length > 0 ? (
                 <div className="flex items-center justify-between gap-2">
-                  <dt className="text-gray-500">وقت التسليم</dt>
-                  <dd>{formatDateTime(mine.submittedAt)}</dd>
+                  <dt className="text-gray-500">آخر تسليم</dt>
+                  <dd>{formatDateTime(attempts.at(-1)?.submittedAt)}</dd>
                 </div>
               ) : null}
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-gray-500">المشاركة</dt>
+                <dd>{check.ok ? <Badge tone="green">مفتوحة</Badge> : <Badge tone="red">مغلقة</Badge>}</dd>
+              </div>
               {!assignment.allowLate ? (
                 <div className="text-xs text-gray-500">
-                  <Badge tone="amber">لا يُقبل التسليم بعد الموعد</Badge>
+                  <Badge tone="amber">لا يُقبل أول تسليم بعد الموعد</Badge>
                 </div>
               ) : null}
             </dl>
           </Card>
-
-          {mine ? (
-            <Card title={`ملفاتك (${mine.files.length})`}>
-              <ul className="space-y-2 text-sm">
-                {mine.files.map((f) => (
-                  <li key={f.id} className="flex items-center justify-between gap-2">
-                    <a className="link truncate" href={`/files/s/${f.id}`} target="_blank" rel="noopener">
-                      <FileName name={f.originalName} mimeType={f.mimeType} />
-                    </a>
-                    <span className="ltr text-xs text-gray-400">{formatBytes(f.sizeBytes)}</span>
-                  </li>
-                ))}
-              </ul>
-              {mine.note ? (
-                <div className="mt-3 rounded-lg bg-gray-50 p-2 text-xs text-gray-600">
-                  <span className="font-semibold">ملاحظتك: </span>
-                  {mine.note}
-                </div>
-              ) : null}
-            </Card>
-          ) : null}
         </div>
       </div>
     </>

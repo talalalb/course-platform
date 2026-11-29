@@ -8,8 +8,11 @@ import { getViewableAssignment } from '@/lib/authz';
 import { db } from '@/lib/db';
 import { assignmentFiles, courses } from '@/lib/db/schema';
 import { formatDateTime, formatNumber, formatPercent } from '@/lib/format';
-import { computeStats, loadPairs } from '@/lib/metrics';
+import { computeStats, hasWork, loadPairs } from '@/lib/metrics';
+import { canAddAttempt } from '@/lib/submissions';
 import { isUuid } from '@/lib/validation';
+import { SubmitButton } from '@/components/forms';
+import { setParticipationAction } from '../../actions';
 
 export const metadata: Metadata = { title: 'حلول الواجب' };
 
@@ -45,9 +48,9 @@ export default async function AssignmentSubmissionsPage({ params }: { params: Pr
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label="سلّموا" value={`${stats.submitted} من ${rows.length}`} />
-        <StatCard label="بانتظار التصحيح" value={stats.pending} tone={stats.pending > 0 ? 'warn' : 'default'} />
-        <StatCard label="متأخر" value={stats.late} />
-        <StatCard label="متوسط الدرجات" value={formatPercent(stats.averageGrade)} />
+        <StatCard label="بانتظار المراجعة" value={stats.pending} tone={stats.pending > 0 ? 'warn' : 'default'} />
+        <StatCard label="مجتاز" value={`${stats.passed} من ${rows.length}`} tone={stats.passed > 0 ? 'good' : 'default'} />
+        <StatCard label="متوسط الدرجات" value={formatPercent(stats.averageGrade)} hint="للحلول التي لها درجة" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -63,7 +66,8 @@ export default async function AssignmentSubmissionsPage({ params }: { params: Pr
                       <th>الطالب</th>
                       <th>المجموعة</th>
                       <th>الحالة</th>
-                      <th>وقت التسليم</th>
+                      <th>المحاولات</th>
+                      <th>آخر تسليم</th>
                       <th>الدرجة</th>
                       <th></th>
                     </tr>
@@ -78,16 +82,44 @@ export default async function AssignmentSubmissionsPage({ params }: { params: Pr
                         </td>
                         <td className="text-xs">{r.groupName}</td>
                         <td>
-                          <SubmissionStatusBadge status={r.status} isLate={r.isLate} dueAt={assignment.dueAt} now={now} />
+                          <SubmissionStatusBadge
+                            attempts={r.attempts}
+                            status={r.status}
+                            isLate={r.isLate}
+                            isPassed={r.isPassed}
+                            participation={r.participation}
+                            dueAt={assignment.dueAt}
+                            now={now}
+                          />
                         </td>
+                        <td>{r.attempts}</td>
                         <td className="text-xs">{formatDateTime(r.submittedAt)}</td>
                         <td>{r.grade !== null ? `${formatNumber(r.grade)} من ${assignment.maxScore}` : '—'}</td>
                         <td>
-                          {r.submissionId ? (
+                          {hasWork(r) ? (
                             <Link className={`btn btn-sm ${r.status === 'submitted' ? 'btn-primary' : 'btn-secondary'}`} href={`/staff/submissions/${r.submissionId}`}>
-                              {r.status === 'submitted' ? 'تصحيح' : 'عرض'}
+                              {r.status === 'submitted' ? 'مراجعة' : 'متابعة'}
                             </Link>
-                          ) : null}
+                          ) : (
+                            (() => {
+                              // No attempt yet: staff can still open (e.g. after the deadline) or close participation.
+                              const state = canAddAttempt(assignment, {
+                                participation: r.participation ?? 'default',
+                                isPassed: r.isPassed,
+                                attemptCount: 0,
+                              });
+                              return (
+                                <form action={setParticipationAction}>
+                                  <input type="hidden" name="assignmentId" value={assignment.id} />
+                                  <input type="hidden" name="studentId" value={r.studentId} />
+                                  <input type="hidden" name="state" value={state.ok ? 'closed' : 'open'} />
+                                  <SubmitButton variant="secondary" size="sm">
+                                    {state.ok ? 'إغلاق المشاركة' : 'فتح المشاركة'}
+                                  </SubmitButton>
+                                </form>
+                              );
+                            })()
+                          )}
                         </td>
                       </tr>
                     ))}

@@ -99,7 +99,7 @@ export async function PerformanceDashboard({
       }
     }
     for (const p of pairs) {
-      if (p.status === 'reviewed' && p.reviewedBy) {
+      if (p.attempts > 0 && p.status === 'reviewed' && p.reviewedBy) {
         const row = supervisorRows.get(p.reviewedBy);
         if (row) row.reviewed += 1;
       }
@@ -127,27 +127,28 @@ export async function PerformanceDashboard({
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label={isAdmin ? 'الطلاب' : 'طلابي'} value={new Set(students.map((s) => s.studentId)).size} />
-        <StatCard label="بانتظار التصحيح" value={overall.pending} tone={overall.pending > 0 ? 'warn' : 'default'} />
+        <StatCard label="بانتظار المراجعة" value={overall.pending} tone={overall.pending > 0 ? 'warn' : 'default'} />
         <StatCard label="نسبة التسليم" value={formatPercent(overall.submissionRate)} hint="من الواجبات التي انتهى موعدها" />
-        <StatCard label="متوسط الدرجات" value={formatPercent(overall.averageGrade)} hint="للحلول المصححة" />
+        <StatCard label="واجبات مجتازة" value={overall.passed} tone={overall.passed > 0 ? 'good' : 'default'} />
         {userCounts ? (
           <>
+            <StatCard label="متوسط الدرجات" value={formatPercent(overall.averageGrade)} hint="للحلول التي لها درجة" />
             <StatCard label="المشرفون" value={userCounts.supervisors} />
-            <StatCard label="الدورات" value={userCounts.courses} />
-            <StatCard label="المجموعات" value={userCounts.groups} />
+            <StatCard label="المجموعات" value={userCounts.groups} hint={`في ${userCounts.courses} دورات`} />
             <StatCard label="تسليمات متأخرة" value={overall.late} />
           </>
         ) : (
           <>
+            <StatCard label="متوسط الدرجات" value={formatPercent(overall.averageGrade)} hint="للحلول التي لها درجة" />
             <StatCard label="تسليمات متأخرة" value={overall.late} />
             <StatCard label="واجبات لم تُسلَّم" value={overall.missing} tone={overall.missing > 0 ? 'warn' : 'default'} />
           </>
         )}
       </div>
 
-      <Card title={`بانتظار التصحيح (${pending.length})`}>
+      <Card title={`بانتظار المراجعة (${pending.length})`}>
         {pending.length === 0 ? (
-          <EmptyState>لا توجد حلول بانتظار التصحيح 🎉</EmptyState>
+          <EmptyState>لا توجد محاولات بانتظار المراجعة 🎉</EmptyState>
         ) : (
           <TableWrap>
             <table className="table">
@@ -156,6 +157,7 @@ export async function PerformanceDashboard({
                   <th>الطالب</th>
                   <th>المجموعة</th>
                   <th>الواجب</th>
+                  <th>المحاولة</th>
                   <th>وقت التسليم</th>
                   <th></th>
                 </tr>
@@ -166,12 +168,13 @@ export async function PerformanceDashboard({
                     <td>{p.studentName}</td>
                     <td>{p.groupName}</td>
                     <td>{p.assignmentTitle}</td>
+                    <td>{p.attempts}</td>
                     <td>
                       {formatDateTime(p.submittedAt)} {p.isLate ? <Badge tone="amber">متأخر</Badge> : null}
                     </td>
                     <td>
                       <Link className="btn btn-primary btn-sm" href={`/staff/submissions/${p.submissionId}`}>
-                        تصحيح
+                        مراجعة
                       </Link>
                     </td>
                   </tr>
@@ -268,8 +271,8 @@ export async function PerformanceDashboard({
                     <th>المشرف</th>
                     <th>المجموعات</th>
                     <th>الطلاب</th>
-                    <th>بانتظار التصحيح</th>
-                    <th>تم تصحيحه</th>
+                    <th>بانتظار المراجعة</th>
+                    <th>راجعها</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -301,7 +304,8 @@ export async function PerformanceDashboard({
                   <th>آخر موعد</th>
                   <th>سلّم</th>
                   <th>متأخر</th>
-                  <th>تم تصحيحه</th>
+                  <th>تمت مراجعته</th>
+                  <th>مجتاز</th>
                   <th>المتوسط</th>
                   <th></th>
                 </tr>
@@ -322,6 +326,7 @@ export async function PerformanceDashboard({
                     </td>
                     <td>{a.late}</td>
                     <td>{a.reviewed}</td>
+                    <td>{a.passed}</td>
                     <td>{formatPercent(a.averageGrade)}</td>
                     <td>
                       <Link className="link text-xs" href={`/staff/assignments/${a.assignmentId}`}>
@@ -349,6 +354,7 @@ export async function PerformanceDashboard({
                   <th>سلّم من المستحق</th>
                   <th>متأخر</th>
                   <th>لم يُسلِّم</th>
+                  <th>مجتاز</th>
                   <th>المتوسط</th>
                 </tr>
               </thead>
@@ -369,6 +375,7 @@ export async function PerformanceDashboard({
                     </td>
                     <td>{s.late}</td>
                     <td>{s.missing > 0 ? <Badge tone="red">{s.missing}</Badge> : 0}</td>
+                    <td>{s.passed}</td>
                     <td>{formatPercent(s.averageGrade)}</td>
                   </tr>
                 ))}

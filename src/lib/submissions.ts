@@ -1,7 +1,20 @@
-import { and, eq } from 'drizzle-orm';
+/**
+ * Submissions are cumulative: for each (assignment, student) there is one thread, and every upload adds a numbered
+ * attempt to it. Nothing is replaced or deleted. Staff write notes on the thread (visible to the student, or internal),
+ * mark it as passed, give an optional grade (staff only), and can open or close participation for that student.
+ */
+import { and, asc, desc, eq, inArray, max, ne } from 'drizzle-orm';
 import { db } from '@/lib/db';
-import { assignments, reviews, submissionFiles, submissions } from '@/lib/db/schema';
-import { getViewableAssignment, getViewableSubmission } from '@/lib/authz';
+import {
+  assignments,
+  groupStudents,
+  submissionAttempts,
+  submissionEvents,
+  submissionFiles,
+  submissions,
+  users,
+} from '@/lib/db/schema';
+import { canStaffSeeStudentInCourse, getViewableAssignment, getViewableSubmission } from '@/lib/authz';
 import { newStorageKey, removeQuietly, storage } from '@/lib/storage';
 import type { ProcessedFile } from '@/lib/uploads';
 import type { SessionUser } from '@/lib/auth/sessions';
@@ -15,68 +28,147 @@ export class SubmissionError extends Error {
   }
 }
 
-type Student = Pick<SessionUser, 'id' | 'role'>;
+type Actor = Pick<SessionUser, 'id' | 'role'>;
+export type Participation = 'default' | 'open' | 'closed';
+export type EventKind = 'feedback' | 'internal' | 'passed' | 'unpassed' | 'closed' | 'opened';
 
-/** Student-safe view of their own submission: never includes the grade or the internal note. */
-export async function getOwnSubmission(studentId: string, assignmentId: string) {
-  const rows = await db
-    .select({
-      id: submissions.id,
-      status: submissions.status,
-      isLate: submissions.isLate,
-      note: submissions.note,
-      submittedAt: submissions.submittedAt,
-      feedback: reviews.feedback,
-      reviewedAt: reviews.reviewedAt,
-    })
-    .from(submissions)
-    .leftJoin(reviews, eq(reviews.submissionId, submissions.id))
-    .where(and(eq(submissions.assignmentId, assignmentId), eq(submissions.studentId, studentId)))
-    .limit(1);
-  const row = rows[0];
-  if (!row) return null;
+function assertStaff(actor: Actor) {
+  if (actor.role !== 'admin' && actor.role !== 'supervisor') throw new SubmissionError('غير مصرح', 403);
+}
+
+// ---------------------------------------------------------------- rules
+
+export type ThreadState = { participation: Participation; isPassed: boolean; attemptCount: number };
+
+/**
+ * May the student add an attempt now?
+ * - Staff decisions win: closed = never, open = always.
+ * - A passed assignment is finished unless staff open it again.
+ * - The deadline applies to the first attempt only; later attempts are revisions and are always allowed.
+ */
+export function canAddAttempt(
+  assignment: { dueAt: Date; allowLate: boolean },
+  thread: ThreadState | null,
+  now = new Date(),
+): { ok: true; late: boolean } | { ok: false; reason: string } {
+  const firstAttempt = !thread || thread.attemptCount === 0;
+  const pastDue = now.getTime() > assignment.dueAt.getTime();
+  if (thread?.participation === 'closed') return { ok: false, reason: 'أُغلقت المشاركة في هذا الواجب' };
+  if (thread?.participation === 'open') return { ok: true, late: firstAttempt && pastDue };
+  if (thread?.isPassed) return { ok: false, reason: 'تم اجتياز هذا الواجب' };
+  if (!firstAttempt) return { ok: true, late: false };
+  if (pastDue && !assignment.allowLate) return { ok: false, reason: 'انتهى موعد التسليم' };
+  return { ok: true, late: pastDue };
+}
+
+// ---------------------------------------------------------------- reading
+
+export type AttemptView = {
+  id: string;
+  number: number;
+  note: string;
+  isLate: boolean;
+  submittedAt: Date;
+  files: { id: string; originalName: string; mimeType: string; sizeBytes: number }[];
+};
+
+export type EventView = {
+  id: string;
+  kind: EventKind;
+  body: string;
+  createdAt: Date;
+  attemptId: string | null;
+  authorName: string | null;
+};
+
+async function loadAttempts(submissionId: string): Promise<AttemptView[]> {
+  const attempts = await db
+    .select()
+    .from(submissionAttempts)
+    .where(eq(submissionAttempts.submissionId, submissionId))
+    .orderBy(asc(submissionAttempts.number));
+  if (attempts.length === 0) return [];
   const files = await db
     .select({
       id: submissionFiles.id,
+      attemptId: submissionFiles.attemptId,
       originalName: submissionFiles.originalName,
       mimeType: submissionFiles.mimeType,
       sizeBytes: submissionFiles.sizeBytes,
     })
     .from(submissionFiles)
-    .where(eq(submissionFiles.submissionId, row.id))
-    .orderBy(submissionFiles.createdAt);
-  return { ...row, feedback: row.feedback ?? null, files };
+    .where(
+      inArray(
+        submissionFiles.attemptId,
+        attempts.map((a) => a.id),
+      ),
+    )
+    .orderBy(asc(submissionFiles.createdAt));
+  return attempts.map((a) => ({
+    id: a.id,
+    number: a.number,
+    note: a.note,
+    isLate: a.isLate,
+    submittedAt: a.submittedAt,
+    files: files.filter((f) => f.attemptId === a.id).map(({ attemptId: _a, ...f }) => f),
+  }));
 }
 
-export type ExistingSubmission = {
-  status: 'submitted' | 'reviewed';
-  isLate?: boolean;
-  /** Staff reopened a reviewed submission: the student may upload again whatever the deadline. */
-  reopened?: boolean;
-};
-
-export function canStillSubmit(
-  assignment: { dueAt: Date; allowLate: boolean },
-  existing: ExistingSubmission | null,
-  now = new Date(),
-): { ok: true; late: boolean } | { ok: false; reason: string } {
-  if (existing?.status === 'reviewed') return { ok: false, reason: 'تم تصحيح الحل، لا يمكن تعديله' };
-  if (existing?.reopened) return { ok: true, late: existing.isLate ?? false };
-  const late = now.getTime() > assignment.dueAt.getTime();
-  if (late && !assignment.allowLate) return { ok: false, reason: 'انتهى موعد التسليم' };
-  return { ok: true, late };
+async function loadEvents(submissionId: string, includeInternal: boolean): Promise<EventView[]> {
+  const conditions = [eq(submissionEvents.submissionId, submissionId)];
+  if (!includeInternal) conditions.push(ne(submissionEvents.kind, 'internal'));
+  return db
+    .select({
+      id: submissionEvents.id,
+      kind: submissionEvents.kind,
+      body: submissionEvents.body,
+      createdAt: submissionEvents.createdAt,
+      attemptId: submissionEvents.attemptId,
+      authorName: users.name,
+    })
+    .from(submissionEvents)
+    .leftJoin(users, eq(users.id, submissionEvents.authorId))
+    .where(and(...conditions))
+    .orderBy(asc(submissionEvents.createdAt));
 }
+
+/** The student's own thread. Never contains the grade or internal notes. */
+export async function getOwnThread(studentId: string, assignmentId: string) {
+  const [thread] = await db
+    .select({
+      id: submissions.id,
+      status: submissions.status,
+      isLate: submissions.isLate,
+      isPassed: submissions.isPassed,
+      passedAt: submissions.passedAt,
+      participation: submissions.participation,
+    })
+    .from(submissions)
+    .where(and(eq(submissions.assignmentId, assignmentId), eq(submissions.studentId, studentId)))
+    .limit(1);
+  if (!thread) return null;
+  const [attempts, events] = await Promise.all([loadAttempts(thread.id), loadEvents(thread.id, false)]);
+  return { ...thread, attempts, events };
+}
+
+/** Full thread for staff (call only after an access check). Includes internal notes. */
+export async function getStaffThread(submissionId: string) {
+  const [attempts, events] = await Promise.all([loadAttempts(submissionId), loadEvents(submissionId, true)]);
+  return { attempts, events };
+}
+
+// ---------------------------------------------------------------- student: add an attempt
 
 /**
- * Creates or replaces the student's submission. Replacing removes the previous files.
+ * Adds a new attempt with its files. Earlier attempts are kept.
  * Files are written to storage first and cleaned up if the database step fails.
  */
-export async function submitAssignment(input: {
-  student: Student;
+export async function addAttempt(input: {
+  student: Actor;
   assignmentId: string;
   files: ProcessedFile[];
   note: string;
-}): Promise<{ submissionId: string; late: boolean }> {
+}): Promise<{ submissionId: string; number: number; late: boolean }> {
   if (input.student.role !== 'student') throw new SubmissionError('غير مصرح', 403);
   const assignment = await getViewableAssignment(input.student, input.assignmentId);
   if (!assignment) throw new SubmissionError('الواجب غير موجود', 404);
@@ -94,116 +186,201 @@ export async function submitAssignment(input: {
     throw err;
   }
 
-  let oldKeys: string[] = [];
   try {
-    const result = await db.transaction(async (tx) => {
-      const [existing] = await tx
+    return await db.transaction(async (tx) => {
+      // One thread per (assignment, student); the row lock serialises concurrent uploads.
+      await tx
+        .insert(submissions)
+        .values({ assignmentId: assignment.id, studentId: input.student.id, status: 'reviewed' })
+        .onConflictDoNothing();
+      const [thread] = await tx
         .select()
         .from(submissions)
         .where(and(eq(submissions.assignmentId, assignment.id), eq(submissions.studentId, input.student.id)))
         .for('update');
-      let reopened = false;
-      if (existing && existing.status === 'submitted') {
-        const [review] = await tx.select({ id: reviews.submissionId }).from(reviews).where(eq(reviews.submissionId, existing.id));
-        reopened = Boolean(review);
-      }
-      const check = canStillSubmit(assignment, existing ? { ...existing, reopened } : null);
+      const [{ value: lastNumber }] = await tx
+        .select({ value: max(submissionAttempts.number) })
+        .from(submissionAttempts)
+        .where(eq(submissionAttempts.submissionId, thread.id));
+      const attemptCount = lastNumber ?? 0;
+      const check = canAddAttempt(assignment, { participation: thread.participation, isPassed: thread.isPassed, attemptCount });
       if (!check.ok) throw new SubmissionError(check.reason, 409);
 
-      let submissionId: string;
-      if (existing) {
-        const old = await tx
-          .select({ key: submissionFiles.storageKey })
-          .from(submissionFiles)
-          .where(eq(submissionFiles.submissionId, existing.id));
-        oldKeys = old.map((o) => o.key);
-        await tx.delete(submissionFiles).where(eq(submissionFiles.submissionId, existing.id));
-        await tx
-          .update(submissions)
-          .set({ note: input.note, isLate: check.late, submittedAt: new Date(), status: 'submitted' })
-          .where(eq(submissions.id, existing.id));
-        submissionId = existing.id;
-      } else {
-        const [created] = await tx
-          .insert(submissions)
-          .values({
-            assignmentId: assignment.id,
-            studentId: input.student.id,
-            note: input.note,
-            isLate: check.late,
-          })
-          .returning({ id: submissions.id });
-        submissionId = created.id;
-      }
+      const now = new Date();
+      const number = attemptCount + 1;
+      const [attempt] = await tx
+        .insert(submissionAttempts)
+        .values({ submissionId: thread.id, number, note: input.note, isLate: check.late, submittedAt: now })
+        .returning({ id: submissionAttempts.id });
       await tx.insert(submissionFiles).values(
         stored.map(({ key, file }) => ({
-          submissionId,
+          submissionId: thread.id,
+          attemptId: attempt.id,
           storageKey: key,
           originalName: file.originalName,
           mimeType: file.mimeType,
           sizeBytes: file.data.length,
         })),
       );
-      return { submissionId, late: check.late };
+      await tx
+        .update(submissions)
+        .set({ status: 'submitted', submittedAt: now, ...(number === 1 ? { isLate: check.late } : {}) })
+        .where(eq(submissions.id, thread.id));
+      return { submissionId: thread.id, number, late: check.late };
     });
-    await removeQuietly(oldKeys);
-    return result;
   } catch (err) {
     await removeQuietly(stored.map((s) => s.key));
     throw err;
   }
 }
 
-export type ReviewInput = {
-  submissionId: string;
-  grade: number;
-  feedback: string;
-  internalNote: string;
-  /** submittedAt of the version the reviewer was looking at; protects against grading files that changed meanwhile. */
-  seenSubmittedAt?: string;
-};
+// ---------------------------------------------------------------- staff actions
 
-export async function saveReview(staff: Pick<SessionUser, 'id' | 'role'>, input: ReviewInput): Promise<void> {
-  if (staff.role !== 'admin' && staff.role !== 'supervisor') throw new SubmissionError('غير مصرح', 403);
-  const row = await getViewableSubmission(staff, input.submissionId);
+async function viewableThreadOrFail(staff: Actor, submissionId: string) {
+  assertStaff(staff);
+  const row = await getViewableSubmission(staff, submissionId);
   if (!row) throw new SubmissionError('الحل غير موجود', 404);
-  if (input.seenSubmittedAt && row.submission.submittedAt.toISOString() !== input.seenSubmittedAt) {
-    throw new SubmissionError('رفع الطالب نسخة جديدة من الحل أثناء التصحيح؛ حدّث الصفحة وراجعها', 409);
+  return row;
+}
+
+async function latestAttemptId(submissionId: string): Promise<string | null> {
+  const [latest] = await db
+    .select({ id: submissionAttempts.id })
+    .from(submissionAttempts)
+    .where(eq(submissionAttempts.submissionId, submissionId))
+    .orderBy(desc(submissionAttempts.number))
+    .limit(1);
+  return latest?.id ?? null;
+}
+
+/**
+ * Adds a note on the attempt the reviewer was looking at. A note to the student marks the thread as reviewed,
+ * unless a newer attempt arrived meanwhile (that one still waits for review).
+ */
+export async function addStaffNote(
+  staff: Actor,
+  input: { submissionId: string; body: string; internal: boolean; seenAttemptId?: string | null },
+): Promise<void> {
+  const row = await viewableThreadOrFail(staff, input.submissionId);
+  const body = input.body.trim();
+  if (!body) throw new SubmissionError('اكتب الملاحظة أولاً');
+  const latest = await latestAttemptId(row.submission.id);
+  let attemptId = latest;
+  if (input.seenAttemptId && input.seenAttemptId !== latest) {
+    // Only accept an attempt of this same thread (the form field can be forged).
+    const [seen] = await db
+      .select({ id: submissionAttempts.id })
+      .from(submissionAttempts)
+      .where(and(eq(submissionAttempts.id, input.seenAttemptId), eq(submissionAttempts.submissionId, row.submission.id)))
+      .limit(1);
+    if (seen) attemptId = seen.id;
+  }
+  await db.transaction(async (tx) => {
+    await tx.insert(submissionEvents).values({
+      submissionId: row.submission.id,
+      attemptId,
+      authorId: staff.id,
+      kind: input.internal ? 'internal' : 'feedback',
+      body,
+    });
+    if (!input.internal && latest && attemptId === latest) {
+      await tx.update(submissions).set({ status: 'reviewed' }).where(eq(submissions.id, row.submission.id));
+    }
+  });
+}
+
+/** Marks the assignment as passed (or takes the pass back). Passing closes participation unless staff reopen it. */
+export async function setPassed(
+  staff: Actor,
+  input: { submissionId: string; passed: boolean; seenAttemptId?: string | null },
+): Promise<void> {
+  const row = await viewableThreadOrFail(staff, input.submissionId);
+  const latest = await latestAttemptId(row.submission.id);
+  if (input.passed) {
+    if (!latest) throw new SubmissionError('لا توجد محاولة لاعتمادها');
+    if (input.seenAttemptId && input.seenAttemptId !== latest) {
+      throw new SubmissionError('وصلت محاولة جديدة من الطالب؛ حدّث الصفحة وراجعها قبل الاجتياز', 409);
+    }
+  }
+  if (row.submission.isPassed === input.passed) return;
+  await db.transaction(async (tx) => {
+    await tx
+      .update(submissions)
+      .set(
+        input.passed
+          ? { isPassed: true, passedAt: new Date(), passedBy: staff.id, status: 'reviewed', participation: 'default' }
+          : { isPassed: false, passedAt: null, passedBy: null },
+      )
+      .where(eq(submissions.id, row.submission.id));
+    await tx.insert(submissionEvents).values({
+      submissionId: row.submission.id,
+      attemptId: latest,
+      authorId: staff.id,
+      kind: input.passed ? 'passed' : 'unpassed',
+    });
+  });
+}
+
+/** Optional grade, visible to staff only. Pass null to clear it. */
+export async function setGrade(staff: Actor, input: { submissionId: string; grade: number | null }): Promise<void> {
+  const row = await viewableThreadOrFail(staff, input.submissionId);
+  if (input.grade === null) {
+    await db
+      .update(submissions)
+      .set({ grade: null, gradedBy: null, gradedAt: null })
+      .where(eq(submissions.id, row.submission.id));
+    return;
   }
   if (!Number.isFinite(input.grade) || input.grade < 0 || input.grade > row.assignment.maxScore) {
     throw new SubmissionError(`الدرجة يجب أن تكون بين 0 و ${row.assignment.maxScore}`);
   }
   const grade = Math.round(input.grade * 100) / 100;
-  await db.transaction(async (tx) => {
-    await tx
-      .insert(reviews)
-      .values({
-        submissionId: row.submission.id,
-        grade,
-        feedback: input.feedback,
-        internalNote: input.internalNote,
-        reviewedBy: staff.id,
-      })
-      .onConflictDoUpdate({
-        target: reviews.submissionId,
-        set: {
-          grade,
-          feedback: input.feedback,
-          internalNote: input.internalNote,
-          reviewedBy: staff.id,
-          reviewedAt: new Date(),
-        },
-      });
-    await tx.update(submissions).set({ status: 'reviewed' }).where(eq(submissions.id, row.submission.id));
-  });
+  await db
+    .update(submissions)
+    .set({ grade, gradedBy: staff.id, gradedAt: new Date() })
+    .where(eq(submissions.id, row.submission.id));
 }
 
-/** Lets the student upload again (for example after a wrong file). The previous review stays for reference. */
-export async function reopenSubmission(staff: Pick<SessionUser, 'id' | 'role'>, submissionId: string): Promise<void> {
-  if (staff.role !== 'admin' && staff.role !== 'supervisor') throw new SubmissionError('غير مصرح', 403);
-  const row = await getViewableSubmission(staff, submissionId);
-  if (!row) throw new SubmissionError('الحل غير موجود', 404);
-  await db.update(submissions).set({ status: 'submitted' }).where(eq(submissions.id, row.submission.id));
+/**
+ * Opens or closes participation for one student on one assignment. Works even before the student's first
+ * upload (for example to let a student submit after the deadline). Returns the thread id.
+ */
+export async function setParticipation(
+  staff: Actor,
+  input: { assignmentId: string; studentId: string; state: Participation },
+): Promise<string> {
+  assertStaff(staff);
+  const assignment = await db.query.assignments.findFirst({ where: eq(assignments.id, input.assignmentId) });
+  if (!assignment) throw new SubmissionError('الواجب غير موجود', 404);
+  const member = await db.query.groupStudents.findFirst({
+    where: and(eq(groupStudents.courseId, assignment.courseId), eq(groupStudents.studentId, input.studentId)),
+  });
+  if (!member || !(await canStaffSeeStudentInCourse(staff, input.studentId, assignment.courseId))) {
+    throw new SubmissionError('الطالب غير موجود', 404);
+  }
+  return db.transaction(async (tx) => {
+    // A thread created here has no attempts yet, so it must not look like work waiting for review.
+    await tx
+      .insert(submissions)
+      .values({ assignmentId: assignment.id, studentId: input.studentId, status: 'reviewed' })
+      .onConflictDoNothing();
+    const [thread] = await tx
+      .select()
+      .from(submissions)
+      .where(and(eq(submissions.assignmentId, assignment.id), eq(submissions.studentId, input.studentId)))
+      .for('update');
+    if (thread.participation !== input.state) {
+      await tx.update(submissions).set({ participation: input.state }).where(eq(submissions.id, thread.id));
+      if (input.state !== 'default') {
+        await tx.insert(submissionEvents).values({
+          submissionId: thread.id,
+          authorId: staff.id,
+          kind: input.state === 'closed' ? 'closed' : 'opened',
+        });
+      }
+    }
+    return thread.id;
+  });
 }
 
 export async function getAssignment(assignmentId: string) {

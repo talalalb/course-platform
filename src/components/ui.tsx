@@ -87,20 +87,45 @@ export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | '
   return <div className={`rounded-lg border px-4 py-3 text-sm ${tones[tone]}`}>{children}</div>;
 }
 
-/** Student-facing status of one assignment. Never derived from the grade. */
+/** Status of one student's work on one assignment. Never derived from the grade. */
 export function SubmissionStatusBadge({
+  attempts,
   status,
   isLate,
+  isPassed,
+  participation,
   dueAt,
   now = new Date(),
+  audience = 'staff',
 }: {
+  attempts: number;
   status: 'submitted' | 'reviewed' | null;
   isLate?: boolean | null;
+  isPassed?: boolean | null;
+  participation?: 'default' | 'open' | 'closed' | null;
   dueAt: Date;
   now?: Date;
+  audience?: 'staff' | 'student';
 }) {
-  if (status === 'reviewed') return <Badge tone="green">تم التصحيح</Badge>;
-  if (status === 'submitted') return isLate ? <Badge tone="amber">تم التسليم (متأخر)</Badge> : <Badge tone="blue">تم التسليم</Badge>;
-  if (dueAt.getTime() < now.getTime()) return <Badge tone="red">لم يُسلَّم</Badge>;
+  if (isPassed) return <Badge tone="green">مجتاز ✓</Badge>;
+  if (attempts > 0) {
+    const late = isLate ? <Badge tone="amber">متأخر</Badge> : null;
+    if (status === 'submitted') {
+      return (
+        <span className="inline-flex flex-wrap gap-1">
+          <Badge tone="blue">{audience === 'student' ? 'بانتظار المراجعة' : 'بانتظار المراجعة'}</Badge>
+          {late}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex flex-wrap gap-1">
+        <Badge tone="purple">{audience === 'student' ? 'وصلتك ملاحظات' : 'تمت المراجعة'}</Badge>
+        {late}
+      </span>
+    );
+  }
+  if (participation === 'closed') return <Badge tone="red">المشاركة مغلقة</Badge>;
+  if (dueAt.getTime() < now.getTime() && participation !== 'open') return <Badge tone="red">لم يُسلَّم</Badge>;
   return <Badge>لم يُسلَّم بعد</Badge>;
 }

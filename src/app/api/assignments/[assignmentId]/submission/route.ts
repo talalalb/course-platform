@@ -2,11 +2,11 @@ import { NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/current-user';
 import { isSameOrigin, jsonError } from '@/lib/http';
 import { isRateLimited } from '@/lib/rate-limit';
-import { SubmissionError, submitAssignment } from '@/lib/submissions';
+import { addAttempt, SubmissionError } from '@/lib/submissions';
 import { MAX_TOTAL_BYTES, processFormFiles, UploadError } from '@/lib/uploads';
 import { isUuid } from '@/lib/validation';
 
-/** Student submits (or replaces) the solution files for an assignment. */
+/** Student adds a new attempt (files + optional note). Earlier attempts are kept. */
 export async function POST(request: Request, { params }: { params: Promise<{ assignmentId: string }> }) {
   if (!isSameOrigin(request)) return jsonError('طلب غير مسموح', 403);
   const user = await getCurrentUser();
@@ -33,9 +33,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ ass
     const files = await processFormFiles(form.getAll('files'));
     const noteValue = form.get('note');
     const note = typeof noteValue === 'string' ? noteValue.trim().slice(0, 2000) : '';
-    const result = await submitAssignment({ student: user, assignmentId, files, note });
+    const result = await addAttempt({ student: user, assignmentId, files, note });
     return NextResponse.json(
-      { message: result.late ? 'تم التسليم (بعد الموعد)' : 'تم التسليم بنجاح' },
+      { message: `تم تسليم المحاولة ${result.number}${result.late ? ' (بعد الموعد)' : ''} بنجاح` },
       { headers: { 'Cache-Control': 'no-store' } },
     );
   } catch (err) {

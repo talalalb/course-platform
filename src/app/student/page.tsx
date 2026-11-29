@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Card, EmptyState, PageHeader, SubmissionStatusBadge, TableWrap } from '@/components/ui';
 import { requireRole } from '@/lib/auth/current-user';
 import { db } from '@/lib/db';
 import { assignments, courses, groupStudents, groups, submissions } from '@/lib/db/schema';
 import { formatDateTime } from '@/lib/format';
+import { canAddAttempt } from '@/lib/submissions';
 
 export const metadata: Metadata = { title: 'واجباتي' };
 
@@ -29,6 +30,10 @@ export default async function StudentHome() {
       allowLate: assignments.allowLate,
       status: submissions.status,
       isLate: submissions.isLate,
+      isPassed: submissions.isPassed,
+      participation: submissions.participation,
+      // Literal column reference on purpose (see drizzle's single-table rendering note on the users page).
+      attempts: sql<number>`(SELECT count(*)::int FROM submission_attempts sa WHERE sa.submission_id = submissions.id)`,
     })
     .from(groupStudents)
     .innerJoin(assignments, and(eq(assignments.courseId, groupStudents.courseId), eq(assignments.isPublished, true)))
@@ -43,7 +48,12 @@ export default async function StudentHome() {
       if (aOpen !== bOpen) return aOpen ? -1 : 1;
       return aOpen ? a.dueAt.getTime() - b.dueAt.getTime() : b.dueAt.getTime() - a.dueAt.getTime();
     });
-  const todo = rows.filter((r) => !r.status && (r.dueAt > now || r.allowLate));
+  const attemptsOf = (r: (typeof rows)[number]) => Number(r.attempts ?? 0);
+  const todo = rows.filter(
+    (r) =>
+      attemptsOf(r) === 0 &&
+      canAddAttempt(r, r.participation ? { participation: r.participation, isPassed: Boolean(r.isPassed), attemptCount: 0 } : null, now).ok,
+  );
 
   return (
     <>
@@ -82,7 +92,16 @@ export default async function StudentHome() {
                             </td>
                             <td className="text-xs">{formatDateTime(a.dueAt)}</td>
                             <td>
-                              <SubmissionStatusBadge status={a.status} isLate={a.isLate} dueAt={a.dueAt} now={now} />
+                              <SubmissionStatusBadge
+                                attempts={attemptsOf(a)}
+                                status={a.status}
+                                isLate={a.isLate}
+                                isPassed={a.isPassed}
+                                participation={a.participation}
+                                dueAt={a.dueAt}
+                                now={now}
+                                audience="student"
+                              />
                             </td>
                           </tr>
                         ))}

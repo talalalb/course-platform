@@ -26,11 +26,19 @@ export type PairRow = {
   assignmentTitle: string | null;
   dueAt: Date | null;
   maxScore: number | null;
+  /** Thread id (may exist with 0 attempts when staff opened/closed participation first). */
   submissionId: string | null;
+  /** Number of attempts the student uploaded. */
+  attempts: number;
   status: 'submitted' | 'reviewed' | null;
   isLate: boolean | null;
+  isPassed: boolean;
+  participation: 'default' | 'open' | 'closed' | null;
+  /** Time of the latest attempt. */
   submittedAt: Date | null;
+  /** Staff-only grade. */
   grade: number | null;
+  /** Author of the latest note to the student or pass. */
   reviewedBy: string | null;
 };
 
@@ -58,8 +66,11 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     due_at: Date | string | null;
     max_score: number | null;
     submission_id: string | null;
+    attempts: number;
     status: 'submitted' | 'reviewed' | null;
     is_late: boolean | null;
+    is_passed: boolean | null;
+    participation: 'default' | 'open' | 'closed' | null;
     submitted_at: Date | string | null;
     grade: number | null;
     reviewed_by: string | null;
@@ -67,16 +78,20 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     SELECT gs.group_id, g.name AS group_name, gs.course_id, c.title AS course_title,
            u.id AS student_id, u.name AS student_name, u.email AS student_email,
            a.id AS assignment_id, a.title AS assignment_title, a.due_at, a.max_score,
-           s.id AS submission_id, s.status, s.is_late, s.submitted_at,
-           CASE WHEN s.status = 'reviewed' THEN r.grade ELSE NULL END AS grade,
-           CASE WHEN s.status = 'reviewed' THEN r.reviewed_by ELSE NULL END AS reviewed_by
+           s.id AS submission_id, COALESCE(att.cnt, 0) AS attempts, s.status, s.is_late, s.is_passed, s.participation,
+           att.last_at AS submitted_at, s.grade,
+           (SELECT e.author_id FROM submission_events e
+             WHERE e.submission_id = s.id AND e.kind IN ('feedback', 'passed')
+             ORDER BY e.created_at DESC LIMIT 1) AS reviewed_by
     FROM group_students gs
     JOIN groups g ON g.id = gs.group_id
     JOIN courses c ON c.id = gs.course_id
     JOIN users u ON u.id = gs.student_id
     LEFT JOIN assignments a ON a.course_id = gs.course_id${assignmentFilter}
     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = gs.student_id
-    LEFT JOIN reviews r ON r.submission_id = s.id
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS cnt, max(sa.submitted_at) AS last_at FROM submission_attempts sa WHERE sa.submission_id = s.id
+    ) att ON true
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY c.title, g.name, u.name, a.due_at
   `);
@@ -95,8 +110,11 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
     dueAt: toDate(r.due_at),
     maxScore: r.max_score === null ? null : Number(r.max_score),
     submissionId: r.submission_id,
+    attempts: Number(r.attempts ?? 0),
     status: r.status,
     isLate: r.is_late,
+    isPassed: Boolean(r.is_passed),
+    participation: r.participation,
     submittedAt: toDate(r.submitted_at),
     grade: r.grade === null ? null : Number(r.grade),
     reviewedBy: r.reviewed_by,
@@ -109,14 +127,34 @@ export type Stats = {
   submitted: number;
   late: number;
   missing: number;
+  /** Latest attempt waits for staff. */
   pending: number;
+  /** Staff responded to the latest attempt. */
   reviewed: number;
+  passed: number;
+  graded: number;
   submissionRate: number | null;
   averageGrade: number | null;
 };
 
 export function emptyStats(): Stats {
-  return { due: 0, submittedDue: 0, submitted: 0, late: 0, missing: 0, pending: 0, reviewed: 0, submissionRate: null, averageGrade: null };
+  return {
+    due: 0,
+    submittedDue: 0,
+    submitted: 0,
+    late: 0,
+    missing: 0,
+    pending: 0,
+    reviewed: 0,
+    passed: 0,
+    graded: 0,
+    submissionRate: null,
+    averageGrade: null,
+  };
+}
+
+export function hasWork(r: Pick<PairRow, 'submissionId' | 'attempts'>): boolean {
+  return r.submissionId !== null && r.attempts > 0;
 }
 
 export function computeStats(rows: PairRow[], now = new Date()): Stats {
@@ -125,15 +163,16 @@ export function computeStats(rows: PairRow[], now = new Date()): Stats {
   for (const r of rows) {
     if (!r.assignmentId || !r.dueAt) continue;
     const isDue = r.dueAt.getTime() <= now.getTime();
-    const hasSubmission = r.submissionId !== null;
     if (isDue) s.due += 1;
-    if (hasSubmission) {
+    if (hasWork(r)) {
       s.submitted += 1;
       if (isDue) s.submittedDue += 1;
       if (r.isLate) s.late += 1;
       if (r.status === 'submitted') s.pending += 1;
-      if (r.status === 'reviewed' && r.grade !== null && r.maxScore) {
-        s.reviewed += 1;
+      else s.reviewed += 1;
+      if (r.isPassed) s.passed += 1;
+      if (r.grade !== null && r.maxScore) {
+        s.graded += 1;
         gradeSum += (r.grade / r.maxScore) * 100;
       }
     } else if (isDue) {
@@ -141,7 +180,7 @@ export function computeStats(rows: PairRow[], now = new Date()): Stats {
     }
   }
   s.submissionRate = s.due > 0 ? (s.submittedDue / s.due) * 100 : null;
-  s.averageGrade = s.reviewed > 0 ? gradeSum / s.reviewed : null;
+  s.averageGrade = s.graded > 0 ? gradeSum / s.graded : null;
   return s;
 }
 
@@ -246,11 +285,12 @@ export type PendingItem = {
   courseTitle: string;
   submittedAt: Date | null;
   isLate: boolean;
+  attempts: number;
 };
 
 export function pendingReviews(rows: PairRow[]): PendingItem[] {
   return rows
-    .filter((r) => r.submissionId && r.status === 'submitted')
+    .filter((r) => hasWork(r) && r.status === 'submitted')
     .map((r) => ({
       submissionId: r.submissionId as string,
       studentId: r.studentId,
@@ -261,6 +301,7 @@ export function pendingReviews(rows: PairRow[]): PendingItem[] {
       courseTitle: r.courseTitle,
       submittedAt: r.submittedAt,
       isLate: Boolean(r.isLate),
+      attempts: r.attempts,
     }))
     .sort((a, b) => (a.submittedAt?.getTime() ?? 0) - (b.submittedAt?.getTime() ?? 0));
 }

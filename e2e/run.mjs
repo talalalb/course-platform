@@ -26,12 +26,12 @@ function check(name, condition, detail = '') {
 const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const one = async (q, params = []) => (await db.query(q, params)).rows[0];
 
-async function login(browser, email, viewport = { width: 1280, height: 860 }) {
+async function login(browser, email, viewport = { width: 1280, height: 860 }, password = PASSWORD) {
   const context = await browser.newContext({ viewport, locale: 'ar-SA' });
   const page = await context.newPage();
   await page.goto(`${BASE}/login`);
   await page.fill('#email', email);
-  await page.fill('#password', PASSWORD);
+  await page.fill('#password', password);
   await Promise.all([page.waitForURL((u) => !u.pathname.startsWith('/login')), page.click('button[type=submit]')]);
   return { context, page };
 }
@@ -55,9 +55,14 @@ async function main() {
      WHERE u.email = 'sara@demo.test' LIMIT 1`,
   );
   const abdullahReviewed = await one(
-    `SELECT a.id AS assignment_id, r.grade, r.internal_note FROM submissions s
-     JOIN users u ON u.id = s.student_id JOIN assignments a ON a.id = s.assignment_id JOIN reviews r ON r.submission_id = s.id
+    `SELECT a.id AS assignment_id, s.grade,
+            (SELECT e.body FROM submission_events e WHERE e.submission_id = s.id AND e.kind = 'internal' LIMIT 1) AS internal_note
+     FROM submissions s JOIN users u ON u.id = s.student_id JOIN assignments a ON a.id = s.assignment_id
      WHERE u.email = 'abdullah@demo.test' AND a.title LIKE 'الواجب 1%'`,
+  );
+  const omarClosed = await one(
+    `SELECT s.id, a.id AS assignment_id FROM submissions s JOIN users u ON u.id = s.student_id JOIN assignments a ON a.id = s.assignment_id
+     WHERE u.email = 'omar@demo.test' AND a.title LIKE 'الواجب 1%' AND s.participation = 'closed'`,
   );
   const openAssignment = await one(`SELECT id FROM assignments WHERE title LIKE 'الواجب 3%'`);
   const posterAssignment = await one(`SELECT id FROM assignments WHERE title LIKE 'تصميم بوستر%'`);
@@ -175,18 +180,34 @@ async function main() {
     check('supervisor (group A only) does not see group B students', !body.includes('لمى السبيعي') && body.includes('سارة الدوسري'));
 
     await page.goto(`${BASE}/staff/submissions/${pendingSara.id}`);
+    const threadText = await page.textContent('body');
+    check('supervisor sees every attempt of the student (cumulative)', threadText.includes('المحاولة 1') && threadText.includes('المحاولة 2'));
     await shot(page, '09-supervisor-review');
+
+    await page.fill('textarea[name=body]', 'حل ممتاز، أحسنتِ في تنظيم الحلقات.');
+    await page.check('input[name=visibility][value=student]');
+    await page.click('text=إضافة الملاحظة');
+    await page.locator('text=أُرسلت الملاحظة للطالب').waitFor();
+    await page.fill('textarea[name=body]', 'ملاحظة سرية للمشرفين: تحسن واضح.');
+    await page.check('input[name=visibility][value=internal]');
+    await page.click('text=إضافة الملاحظة');
+    await page.locator('text=أُضيفت الملاحظة الداخلية').waitFor();
+    check('supervisor adds a note to the student and an internal note', true);
+
     await page.fill('#grade', '150');
-    await page.fill('#feedback', 'نص طويل كتبه المشرف ولا يجب أن يضيع');
-    await page.click('text=حفظ التصحيح');
+    await page.click('text=حفظ الدرجة');
     await page.locator('text=الدرجة يجب أن تكون بين').waitFor();
-    check('a rejected grade keeps the typed feedback', (await page.inputValue('#feedback')).includes('لا يجب أن يضيع'));
+    check('a rejected grade keeps what was typed', (await page.inputValue('#grade')) === '150');
     await page.fill('#grade', '86');
-    await page.fill('#feedback', 'حل ممتاز، أحسنتِ في تنظيم الحلقات.');
-    await page.fill('#internalNote', 'ملاحظة سرية للمشرفين: تحسن واضح.');
-    await page.click('text=حفظ التصحيح');
-    await page.locator('text=تم حفظ التصحيح').waitFor();
-    check('supervisor saves grade + feedback + internal note', true);
+    await page.click('text=حفظ الدرجة');
+    await page.locator('text=حُفظت الدرجة').waitFor();
+
+    await page.click('text=وضع اجتياز ✓');
+    await page.locator('text=تم وضع الاجتياز').waitFor();
+    await page.reload();
+    const afterPass = await page.textContent('body');
+    check('pass is recorded and participation closes', afterPass.includes('مجتاز') && afterPass.includes('فتح المشاركة'));
+    await shot(page, '09b-supervisor-after-pass');
 
     const other = await page.request.get(`${BASE}/staff/submissions/${lamaSubmission.id}`);
     check('supervisor cannot open a submission from another group', other.status() === 404, `status ${other.status()}`);
@@ -200,6 +221,33 @@ async function main() {
     check('supervisor of another course cannot download the file', res.status() === 404, `status ${res.status()}`);
     await context.close();
   }
+  {
+    // Sara (password changed by the reset test) sees the pass and the note, never the grade or the internal note.
+    const { context, page } = await login(browser, 'sara@demo.test', undefined, 'Sara#NewPass2026');
+    const hw2 = await one(`SELECT id FROM assignments WHERE title LIKE 'الواجب 2%'`);
+    await page.goto(`${BASE}/student/assignments/${hw2.id}`);
+    const html = await page.content();
+    check('student sees the pass and the supervisor note', html.includes('اجتزت هذا الواجب') && html.includes('أحسنتِ في تنظيم الحلقات'));
+    check('student never sees the internal note or the grade', !html.includes('ملاحظة سرية للمشرفين') && !html.includes('86 من') && !html.includes('"grade"'));
+    const text = await page.textContent('body');
+    check('student sees both of their attempts', text.includes('المحاولة 1') && text.includes('المحاولة 2'));
+    await shot(page, '11b-student-timeline');
+    await context.close();
+  }
+  {
+    // Participation: Omar's assignment is closed; the supervisor opens it and he can add an attempt.
+    const omar = await login(browser, 'omar@demo.test');
+    await omar.page.goto(`${BASE}/student/assignments/${omarClosed.assignment_id}`);
+    check('closed participation blocks new attempts', (await omar.page.textContent('body')).includes('أُغلقت المشاركة') && (await omar.page.locator('input[type=file]').count()) === 0);
+    const khalid = await login(browser, 'khalid@demo.test');
+    await khalid.page.goto(`${BASE}/staff/submissions/${omarClosed.id}`);
+    await khalid.page.click('text=فتح المشاركة 🔓');
+    await khalid.page.locator('text=إغلاق المشاركة 🔒').waitFor();
+    await omar.page.reload();
+    check('opened participation allows a new attempt', (await omar.page.locator('input[type=file]').count()) === 1);
+    await omar.context.close();
+    await khalid.context.close();
+  }
 
   // ---------------- Student ----------------
   {
@@ -210,7 +258,7 @@ async function main() {
     await shot(page, '11-student-feedback');
     const html = await page.content();
     check('student sees the feedback', html.includes('عمل ممتاز'));
-    check('student page does not contain the grade', !html.includes(`${abdullahReviewed.grade} /`) && !html.includes('"grade"'));
+    check('student page does not contain the grade', !html.includes(`${abdullahReviewed.grade} من`) && !html.includes(`${abdullahReviewed.grade} /`) && !html.includes('"grade"'));
     check('student page does not contain the internal note', !html.includes(abdullahReviewed.internal_note));
 
     const peerFile = await page.request.get(`${BASE}/files/s/${saraFile.id}`);
@@ -220,7 +268,7 @@ async function main() {
     const exportRes = await page.request.get(`${BASE}/staff/export`);
     check('student cannot export performance data', exportRes.status() === 404, `status ${exportRes.status()}`);
 
-    // Upload a solution to the open assignment (replaces the earlier one).
+    // Add a second attempt to the open assignment: the first one must stay.
     await page.goto(`${BASE}/student/assignments/${openAssignment.id}`);
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -228,10 +276,11 @@ async function main() {
     );
     await page.setInputFiles('input[type=file]', { name: 'حل-الواجب.png', mimeType: 'image/png', buffer: png });
     await page.fill('#submission-note', 'هذه نسختي المعدلة.');
-    page.once('dialog', (d) => d.accept());
-    await page.click('text=استبدال الحل');
-    await page.locator('text=تم التسليم بنجاح').waitFor({ timeout: 15000 });
-    check('student replaces a submission before the deadline', true);
+    await page.click('text=إضافة المحاولة');
+    await page.locator('text=تم تسليم المحاولة 2').waitFor({ timeout: 15000 });
+    await page.reload();
+    const afterUpload = await page.textContent('body');
+    check('a new attempt is added and the earlier one is kept', afterUpload.includes('المحاولة 1') && afterUpload.includes('المحاولة 2') && afterUpload.includes('هذه نسختي المعدلة'));
     await shot(page, '12-student-upload');
 
     // A disguised file is rejected.

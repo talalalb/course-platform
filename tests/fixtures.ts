@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
-import { assignments, courses, groupStudents, groupSupervisors, groups, reviews, submissions, users } from '@/lib/db/schema';
+import { assignments, courses, groupStudents, groupSupervisors, groups, submissionAttempts, submissionEvents, submissions, users } from '@/lib/db/schema';
 import type { Role } from '@/lib/db/schema';
 
 export async function resetDb() {
@@ -70,11 +70,26 @@ export async function buildWorld() {
     .values([
       { assignmentId: hwA.id, studentId: alice.id, submittedAt: new Date(now - 3 * DAY) },
       { assignmentId: hwA.id, studentId: bob.id, submittedAt: new Date(now - 1 * DAY), isLate: true },
-      { assignmentId: hwA.id, studentId: carol.id, submittedAt: new Date(now - 3 * DAY), status: 'reviewed' },
+      { assignmentId: hwA.id, studentId: carol.id, submittedAt: new Date(now - 3 * DAY), status: 'reviewed', grade: 40, gradedBy: s3.id },
       { assignmentId: hwB.id, studentId: alice.id, submittedAt: new Date(now - 3 * DAY) },
     ])
     .returning();
-  await db.insert(reviews).values({ submissionId: carolA.id, grade: 40, feedback: 'Needs work', internalNote: 'SECRET-NOTE', reviewedBy: s3.id });
+  const [aliceA1, bobA1, carolA1, aliceB1] = await db
+    .insert(submissionAttempts)
+    .values([
+      { submissionId: aliceA.id, number: 1, submittedAt: new Date(now - 3 * DAY) },
+      { submissionId: bobA.id, number: 1, submittedAt: new Date(now - 1 * DAY), isLate: true },
+      { submissionId: carolA.id, number: 1, submittedAt: new Date(now - 3 * DAY) },
+      { submissionId: aliceB.id, number: 1, submittedAt: new Date(now - 3 * DAY) },
+    ])
+    .returning();
+  await db.insert(submissionEvents).values([
+    { submissionId: carolA.id, attemptId: carolA1.id, authorId: s3.id, kind: 'feedback', body: 'Needs work' },
+    { submissionId: carolA.id, attemptId: carolA1.id, authorId: s3.id, kind: 'internal', body: 'SECRET-NOTE' },
+  ]);
 
-  return { admin, s1, s2, s3, alice, bob, carol, courseA, courseB, a1, a2, b1, hwA, hwB, draftA, openA, aliceA, bobA, carolA, aliceB };
+  return {
+    admin, s1, s2, s3, alice, bob, carol, courseA, courseB, a1, a2, b1, hwA, hwB, draftA, openA,
+    aliceA, bobA, carolA, aliceB, aliceA1, bobA1, carolA1, aliceB1,
+  };
 }

@@ -49,7 +49,7 @@ describe('submission visibility', () => {
   it('file access follows the submission rule', async () => {
     const [file] = await db
       .insert(submissionFiles)
-      .values({ submissionId: w.aliceA.id, storageKey: 'submissions/x/y/test.png', originalName: 'a.png', mimeType: 'image/png', sizeBytes: 1 })
+      .values({ submissionId: w.aliceA.id, attemptId: w.aliceA1.id, storageKey: 'submissions/x/y/test.png', originalName: 'a.png', mimeType: 'image/png', sizeBytes: 1 })
       .returning();
     expect(await getViewableSubmissionFile(viewer(w.alice), file.id)).not.toBeNull();
     expect(await getViewableSubmissionFile(viewer(w.s2), file.id)).not.toBeNull();
@@ -112,11 +112,12 @@ describe('dashboard scope', () => {
     expect(rows.some((r) => r.assignmentId === w.draftA.id)).toBe(false);
   });
 
-  it('a grade is only counted once the submission is reviewed', async () => {
+  it('grades come from the thread and attempts are counted', async () => {
     const rows = await loadPairs({ kind: 'all' }, { assignmentId: w.hwA.id, courseId: w.courseA.id });
     const carol = rows.find((r) => r.studentId === w.carol.id);
     const alice = rows.find((r) => r.studentId === w.alice.id && r.assignmentId === w.hwA.id);
     expect(carol?.grade).toBe(40);
+    expect(carol?.attempts).toBe(1);
     expect(alice?.grade).toBeNull();
   });
 });

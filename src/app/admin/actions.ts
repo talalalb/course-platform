@@ -1,6 +1,6 @@
 'use server';
 
-import { and, count, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
@@ -15,7 +15,6 @@ import {
   groupStudents,
   groupSupervisors,
   groups,
-  reviews,
   submissionFiles,
   submissions,
   users,
@@ -338,18 +337,23 @@ export async function updateAssignmentAction(_prev: ActionState, formData: FormD
   if (changes.maxScore !== existing.maxScore) {
     const [{ value: graded }] = await db
       .select({ value: count() })
-      .from(reviews)
-      .innerJoin(submissions, eq(submissions.id, reviews.submissionId))
-      .where(eq(submissions.assignmentId, id.data));
+      .from(submissions)
+      .where(and(eq(submissions.assignmentId, id.data), isNotNull(submissions.grade)));
     if (graded > 0) return fail('لا يمكن تغيير الدرجة الكاملة بعد بدء التصحيح');
   }
   await db.update(assignments).set(changes).where(eq(assignments.id, id.data));
   if (changes.dueAt.getTime() !== existing.dueAt.getTime()) {
-    // Late / on-time follows the new deadline.
-    await db
-      .update(submissions)
-      .set({ isLate: sql`${submissions.submittedAt} > ${changes.dueAt}` })
-      .where(eq(submissions.assignmentId, id.data));
+    // Late / on-time follows the new deadline. Only the first attempt can be late; later ones are revisions.
+    await db.execute(sql`
+      UPDATE submission_attempts sa SET is_late = sa.submitted_at > ${changes.dueAt}
+      FROM submissions s
+      WHERE s.id = sa.submission_id AND s.assignment_id = ${id.data} AND sa.number = 1
+    `);
+    await db.execute(sql`
+      UPDATE submissions s SET is_late = COALESCE(
+        (SELECT sa.is_late FROM submission_attempts sa WHERE sa.submission_id = s.id AND sa.number = 1), false)
+      WHERE s.assignment_id = ${id.data}
+    `);
   }
   revalidatePath(`/admin/assignments/${id.data}`);
   revalidatePath(`/admin/courses/${existing.courseId}`);

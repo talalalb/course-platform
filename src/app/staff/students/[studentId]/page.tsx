@@ -51,7 +51,7 @@ export default async function StudentPerformancePage({
       />
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
         <StatCard label="سلّم من المستحق" value={`${stats.submittedDue} من ${stats.due}`} />
-        <StatCard label="نسبة التسليم" value={formatPercent(stats.submissionRate)} />
+        <StatCard label="مجتاز" value={stats.passed} tone={stats.passed > 0 ? 'good' : 'default'} />
         <StatCard label="متأخر" value={stats.late} />
         <StatCard label="لم يُسلِّم" value={stats.missing} tone={stats.missing > 0 ? 'warn' : 'default'} />
         <StatCard label="متوسط الدرجات" value={formatPercent(stats.averageGrade)} />
@@ -76,6 +76,7 @@ export default async function StudentPerformancePage({
                           <th>الواجب</th>
                           <th>آخر موعد</th>
                           <th>الحالة</th>
+                          <th>المحاولات</th>
                           <th>الدرجة</th>
                           <th></th>
                         </tr>
@@ -86,13 +87,22 @@ export default async function StudentPerformancePage({
                             <td>{r.assignmentTitle}</td>
                             <td className="text-xs">{formatDateTime(r.dueAt)}</td>
                             <td>
-                              <SubmissionStatusBadge status={r.status} isLate={r.isLate} dueAt={r.dueAt as Date} now={now} />
+                              <SubmissionStatusBadge
+                                attempts={r.attempts}
+                                status={r.status}
+                                isLate={r.isLate}
+                                isPassed={r.isPassed}
+                                participation={r.participation}
+                                dueAt={r.dueAt as Date}
+                                now={now}
+                              />
                             </td>
+                            <td>{r.attempts}</td>
                             <td>{r.grade !== null ? `${formatNumber(r.grade)} من ${r.maxScore}` : '—'}</td>
                             <td>
-                              {r.submissionId ? (
+                              {r.submissionId && r.attempts > 0 ? (
                                 <Link className="link text-xs" href={`/staff/submissions/${r.submissionId}`}>
-                                  عرض الحل
+                                  متابعة الحل
                                 </Link>
                               ) : null}
                             </td>
