@@ -1,14 +1,16 @@
 import Link from 'next/link';
+import type { ReactNode } from 'react';
 import { ActivityChart } from '@/components/charts/ActivityChart';
 import { ActivityFeed } from '@/components/charts/ActivityFeed';
 import { ChartFrame } from '@/components/charts/ChartFrame';
 import { ColumnChart } from '@/components/charts/ColumnChart';
-import { SeriesLegend } from '@/components/charts/Legend';
+import { SeriesLegend, StatusLegend } from '@/components/charts/Legend';
 import { BLUE_RAMP, SERIES } from '@/components/charts/palette';
+import { ProgressMap } from '@/components/charts/ProgressMap';
 import { TrajectoryChart } from '@/components/charts/TrajectoryChart';
 import { Badge, Card, EmptyState, TableWrap } from '@/components/ui';
 import { formatDateTime, formatDay, formatDuration, formatNumber } from '@/lib/format';
-import type { ActivityItem, Bucket, DayActivity, TrajectoryPoint } from '@/lib/insights-types';
+import type { ActivityItem, Bucket, DayActivity, ProgressMapData, StatusCounts, TrajectoryPoint } from '@/lib/insights-types';
 import type { PendingItem } from '@/lib/metrics';
 
 /** Waiting-time step 0..3: under 24h, under 72h, under 168h, 168h or more (same steps as the summary band). */
@@ -218,6 +220,41 @@ export function FeedCard({ items, now, title = 'آخر النشاط' }: { items:
   return (
     <Card title={title}>
       <ActivityFeed items={items} now={now} />
+    </Card>
+  );
+}
+
+/**
+ * The students x assignments map of one group with its key beside it (under it on a phone).
+ * `counts` is the status split of the same pairs, shown in the key.
+ */
+export function ProgressMapCard({
+  data,
+  counts,
+  title = 'خريطة التقدّم',
+  actions,
+}: {
+  data: ProgressMapData;
+  counts: StatusCounts;
+  title?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <Card title={title} actions={actions}>
+      <div className="flex flex-wrap gap-6">
+        <div className="min-w-0 max-w-full">
+          <ProgressMap data={data} />
+        </div>
+        <aside className="min-w-[15rem] flex-1 space-y-3">
+          <h3 className="text-sm font-semibold text-gray-900">مفتاح الخريطة</h3>
+          <StatusLegend counts={counts} className="flex-col" />
+          <div className="space-y-1 text-xs text-gray-600">
+            <p>كل صف طالب، وكل عمود واجب مرتّب حسب آخر موعد للتسليم.</p>
+            <p>لون الخانة هو حالة عمل الطالب في ذلك الواجب.</p>
+            <p>اضغط على خانة لفتح حل الطالب، واضغط على الاسم لفتح صفحة الطالب.</p>
+          </div>
+        </aside>
+      </div>
     </Card>
   );
 }

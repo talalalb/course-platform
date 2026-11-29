@@ -164,7 +164,7 @@ export function StatusBarList({ rows, emptyText = 'لا توجد بيانات ب
       {rows.map((row, i) => (
         <li
           key={row.key}
-          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_4.5rem]"
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_4.5rem]"
           style={i > 0 ? { borderTop: `1px solid ${INK.grid}` } : undefined}
         >
           <div className="col-start-1 row-start-1 min-w-0">
@@ -177,7 +177,11 @@ export function StatusBarList({ rows, emptyText = 'لا توجد بيانات ب
                 {row.label}
               </span>
             )}
-            {row.sublabel ? <span className="block truncate text-xs text-gray-600">{row.sublabel}</span> : null}
+            {row.sublabel ? (
+              <span className="mt-0.5 line-clamp-2 text-xs leading-snug text-gray-600" title={row.sublabel}>
+                {row.sublabel}
+              </span>
+            ) : null}
           </div>
           <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1">
             <ThinSegmentedBar parts={partsFromCounts(row.counts)} title={row.label} />

@@ -50,7 +50,11 @@ export default async function CoursePage({ params }: { params: Promise<{ courseI
             → كل الدورات
           </Link>
         }
-        actions={<LinkButton href={`/admin?course=${course.id}`}>لوحة متابعة الدورة</LinkButton>}
+        actions={
+          <>
+            <LinkButton href={'/staff/courses/' + course.id}>لوحة متابعة الدورة</LinkButton>
+          </>
+        }
       />
 
       <div className="grid gap-6 lg:grid-cols-3">

@@ -40,9 +40,9 @@ export function formatDuration(hours: number | null | undefined): string {
   const unit = (value: number, name: 'hour' | 'day', digits: number) =>
     new Intl.NumberFormat(ARABIC_LATN, { style: 'unit', unit: name, unitDisplay: 'long', maximumFractionDigits: digits }).format(value);
   if (hours < 48) return unit(Math.round(hours), 'hour', 0);
-  // Half-day precision only matters for short waits; from ten days on whole days read better.
+  // Half-day steps for short waits ("2.5 يوم"); from ten days on whole days read better.
   const days = hours / 24;
-  return days < 10 ? unit(days, 'day', 1) : unit(Math.round(days), 'day', 0);
+  return days < 10 ? unit(Math.round(days * 2) / 2, 'day', 1) : unit(Math.round(days), 'day', 0);
 }
 
 /** "قبل 3 ساعات", "أمس", "قبل 5 أيام"; falls back to the full date after 30 days. */

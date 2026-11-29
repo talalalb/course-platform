@@ -112,17 +112,17 @@ export function SubmissionStatusBadge({
     return attempts > 0 && status === 'submitted' ? (
       <span className="inline-flex flex-wrap gap-1">
         <Badge tone="green">مجتاز ✓</Badge>
-        <Badge tone="blue">محاولة جديدة بانتظار المراجعة</Badge>
+        <Badge tone="amber">محاولة جديدة بانتظار المراجعة</Badge>
       </span>
     ) : (
       <Badge tone="green">مجتاز ✓</Badge>
     );
   }
   if (attempts > 0) {
-    const late = isLate ? <Badge tone="amber">متأخر</Badge> : null;
+    const late = isLate ? <Badge tone="gray">متأخر</Badge> : null;
     return (
       <span className="inline-flex flex-wrap gap-1">
-        {status === 'submitted' ? <Badge tone="blue">بانتظار المراجعة</Badge> : <Badge tone="purple">تمت المراجعة</Badge>}
+        {status === 'submitted' ? <Badge tone="amber">بانتظار المراجعة</Badge> : <Badge tone="blue">تمت المراجعة</Badge>}
         {late}
       </span>
     );

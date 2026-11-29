@@ -28,6 +28,18 @@ import { newStorageKey, storage } from '@/lib/storage';
 
 export const DEFAULT_DEMO_PASSWORD = 'Demo@12345';
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = DAY / 24;
+
+/** Small deterministic pseudo-random generator (mulberry32): the demo data is identical on every run. */
+function mulberry32(seed: number) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 async function makePng(title: string, color: string): Promise<Buffer> {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700">
@@ -97,7 +109,29 @@ export async function loadDemoData(password: string) {
     .insert(users)
     .values(studentNames.map(([name, slug]) => mk(name, `${slug}@demo.test`, 'student')))
     .returning();
-  const S = Object.fromEntries(studentNames.map(([, slug], i) => [slug, students[i]]));
+  const extraStudentNames: [string, string][] = [
+    ['نواف الشمراني', 'nawaf'],
+    ['جود العمري', 'joud'],
+    ['تركي الحازمي', 'turki'],
+    ['شهد البقمي', 'shahad'],
+    ['فيصل الدوسري', 'faisal'],
+    ['دانة العتيبي', 'dana'],
+    ['راكان القحطاني', 'rakan'],
+    ['لين الجهني', 'leen'],
+    ['سلطان المالكي', 'sultan'],
+    ['غادة الزهراني', 'ghada'],
+    ['مشعل الحارثي', 'meshal'],
+    ['رهف الشهراني', 'rahaf'],
+    ['وليد السلمي', 'waleed'],
+    ['أسيل الغامدي', 'aseel'],
+  ];
+  const extraStudents = await db
+    .insert(users)
+    .values(extraStudentNames.map(([name, slug]) => mk(name, `${slug}@demo.test`, 'student')))
+    .returning();
+  const allNames = [...studentNames, ...extraStudentNames];
+  const S = Object.fromEntries(allNames.map(([, slug], i) => [slug, [...students, ...extraStudents][i]]));
+  const namedIds = new Set(students.map((u) => u.id));
 
   const [prog, design] = await db
     .insert(courses)
@@ -127,11 +161,23 @@ export async function loadDemoData(password: string) {
 
   const enroll = (group: typeof progA, list: (typeof students)[number][]) =>
     list.map((s) => ({ groupId: group.id, courseId: group.courseId, studentId: s.id }));
-  await db.insert(groupStudents).values([
-    ...enroll(progA, [S.abdullah, S.sara, S.mohammed]),
-    ...enroll(progB, [S.lama, S.omar, S.hessa, S.badr]),
-    ...enroll(designA, [S.abdullah, S.reem, S.yousef]),
-    ...enroll(designB, [S.maha]),
+  const rosters: [typeof progA, (typeof students)[number][]][] = [
+    [progA, [S.abdullah, S.sara, S.mohammed]],
+    [progB, [S.lama, S.omar, S.hessa, S.badr]],
+    [designA, [S.abdullah, S.reem, S.yousef]],
+    [designB, [S.maha]],
+    [progA, [S.nawaf, S.joud, S.turki, S.shahad]],
+    [progB, [S.faisal, S.dana, S.rakan, S.leen]],
+    [designA, [S.sultan, S.ghada, S.meshal, S.rahaf]],
+    [designB, [S.waleed, S.aseel]],
+  ];
+  await db.insert(groupStudents).values(rosters.flatMap(([group, list]) => enroll(group, list)));
+  // Who supervises each group (the design "المجموعة ب" has nobody: the admin acts there in generated stories).
+  const staffOfGroup = new Map([
+    [progA.id, [khalid, noura]],
+    [progB.id, [khalid]],
+    [designA.id, [fahad]],
+    [designB.id, [admin]],
   ]);
 
   const now = Date.now();
@@ -192,16 +238,44 @@ export async function loadDemoData(password: string) {
     ])
     .returning();
 
+  const [n1, n2, n3] = await db
+    .insert(assignments)
+    .values([
+      {
+        courseId: prog.id,
+        title: 'تمرين تمهيدي: تجهيز بيئة العمل',
+        description: 'ثبّت Python ومحرر الأكواد، ثم شغّل برنامجاً يطبع رسالة ترحيب وارفع لقطة شاشة للنتيجة.',
+        dueAt: new Date(now - 24 * DAY),
+        createdBy: admin.id,
+      },
+      {
+        courseId: prog.id,
+        title: 'تمرين: أنواع البيانات',
+        description: 'اكتب برنامجاً قصيراً يعرض أمثلة على الأعداد والنصوص والقيم المنطقية مع نوع كل قيمة.',
+        dueAt: new Date(now - 17 * DAY),
+        createdBy: admin.id,
+      },
+      {
+        courseId: design.id,
+        title: 'تمرين: لوحة ألوان',
+        description: 'اختر خمسة ألوان متناسقة لهوية بصرية وارفع صورة اللوحة مع أسماء الألوان.',
+        dueAt: new Date(now - 15 * DAY),
+        maxScore: 20,
+        createdBy: admin.id,
+      },
+    ])
+    .returning();
+
   const brief = await storeFile('attachments', await makePdf(['Assignment brief', 'Logo design for a coffee shop', 'Use two colours only.']), 'pdf');
   await db.insert(assignmentFiles).values({ assignmentId: d1.id, originalName: 'وصف-الواجب.pdf', ...brief });
 
   type Person = (typeof students)[number];
   type Step =
-    | { kind: 'attempt'; daysBeforeDue: number; note?: string; pdf?: boolean }
-    | { kind: 'feedback' | 'internal'; by: Person; body: string }
-    | { kind: 'pass'; by: Person; grade?: number }
-    | { kind: 'grade'; by: Person; grade: number }
-    | { kind: 'close'; by: Person };
+    | { kind: 'attempt'; daysBeforeDue?: number; delayHours?: number; note?: string; pdf?: boolean }
+    | { kind: 'feedback' | 'internal'; by: Person; body: string; delayHours?: number }
+    | { kind: 'pass'; by: Person; grade?: number; delayHours?: number }
+    | { kind: 'grade'; by: Person; grade: number; delayHours?: number }
+    | { kind: 'close'; by: Person; delayHours?: number };
   type Story = { assignment: typeof p1; student: Person; steps: Step[] };
 
   // Each story shows how a piece of work evolved: attempts, notes, internal notes, pass, closing.
@@ -301,6 +375,96 @@ export async function loadDemoData(password: string) {
     { assignment: d1, student: S.maha, steps: [{ kind: 'attempt', daysBeforeDue: -2 }] },
   ];
 
+  // Generated stories: deterministic, so every seed run produces the same demo data.
+  const rng = mulberry32(20260607);
+  const between = (lo: number, hi: number) => lo + (hi - lo) * rng();
+  const pick = <T,>(list: T[]): T => list[Math.floor(rng() * list.length)];
+  const generatedLatest = Date.now() - 60 * 60 * 1000;
+  const praise = ['عمل ممتاز، أحسنت.', 'الحل صحيح ومنظم، استمر على هذا المستوى.', 'نتيجة جيدة جداً وتنفيذ واضح.', 'أداء رائع، تم استيفاء المطلوب.'];
+  const revise = [
+    'الفكرة جيدة لكن يلزم تحسين بعض التفاصيل ثم إعادة الإرسال.',
+    'ينقص الحل جزء من المطلوب، راجع نص الواجب وأرسل محاولة جديدة.',
+    'التنفيذ قريب من المطلوب، انتبه للترتيب والوضوح.',
+    'يوجد خطأ بسيط في الناتج، راجع الخطوات وأعد المحاولة.',
+  ];
+  const internalNotes = ['يحتاج متابعة في الأسبوع القادم.', 'مستواه جيد ويمكن تكليفه بمهام إضافية.', 'تأخر في التسليم أكثر من مرة.'];
+
+  const generateSteps = (a: typeof p1, staff: Person[]): Step[] => {
+    const due = a.dueAt.getTime();
+    const max = a.maxScore;
+    const pastDue = due <= now;
+    const by = pick(staff);
+    const roll = rng();
+    let tokens: string[];
+    if (pastDue) {
+      if (roll < 0.45) tokens = ['A', 'F', 'P'];
+      else if (roll < 0.65) tokens = ['A', 'F', 'A', 'F', 'P'];
+      else if (roll < 0.73) tokens = ['A', 'F', 'A', 'F', 'A', 'F', 'P'];
+      else if (roll < 0.83) tokens = rng() < 0.5 ? ['A', 'F', 'G'] : ['A', 'F'];
+      else if (roll < 0.92) tokens = rng() < 0.5 ? ['A'] : ['A', 'F', 'A'];
+      else return [];
+    } else if (roll < 0.25) tokens = ['A'];
+    else if (roll < 0.35) tokens = ['A', 'F', 'P'];
+    else return [];
+    // About 10% of the stories that got an answer also carry an internal staff note.
+    const withNote = rng() < 0.1;
+    const lastF = tokens.lastIndexOf('F');
+    if (withNote && lastF >= 0) tokens.splice(lastF + 1, 0, 'I');
+
+    let clock: number;
+    if (pastDue) {
+      const late = rng() < 0.1;
+      clock = late ? due + between(1, 24) * HOUR : due - between(0.05, 5) * DAY;
+    } else {
+      clock = generatedLatest - between(0.3, 4) * DAY;
+    }
+    const first = (due - clock) / DAY; // first attempt, as days before the deadline
+    const steps: Step[] = [];
+    let attempts = 0;
+    let feedbackSeen = 0;
+    for (const token of tokens) {
+      if (token === 'A') {
+        attempts += 1;
+        if (attempts === 1) {
+          steps.push({ kind: 'attempt', daysBeforeDue: first, pdf: rng() < 0.15 });
+          continue;
+        }
+        const hi = Math.min(48, (generatedLatest - clock) / HOUR - 0.01);
+        if (hi < 6) break;
+        const d = between(6, hi);
+        clock += d * HOUR;
+        steps.push({ kind: 'attempt', delayHours: d, note: 'عدّلت العمل حسب الملاحظات.', pdf: rng() < 0.15 });
+        continue;
+      }
+      const range: [number, number] = token === 'F' ? [2, 60] : [0.1, 0.1];
+      const hi = Math.min(range[1], (generatedLatest - clock) / HOUR - 0.01);
+      if (hi < range[0]) break;
+      const d = token === 'F' ? between(range[0], hi) : range[0];
+      clock += d * HOUR;
+      if (token === 'F') {
+        feedbackSeen += 1;
+        const isFinal = tokens.includes('P') && feedbackSeen === tokens.filter((x) => x === 'F').length;
+        steps.push({ kind: 'feedback', by, body: pick(isFinal ? praise : revise), delayHours: d });
+      } else if (token === 'I') steps.push({ kind: 'internal', by, body: pick(internalNotes), delayHours: d });
+      else if (token === 'G') steps.push({ kind: 'grade', by, grade: Math.round(max * between(0.4, 0.69)), delayHours: d });
+      else steps.push({ kind: 'pass', by, grade: Math.round(max * (rng() < 0.85 ? between(0.7, 0.98) : between(0.5, 0.69))), delayHours: d });
+    }
+    return steps;
+  };
+
+  const handwritten = new Set(stories.map((st) => `${st.assignment.id}:${st.student.id}`));
+  const publishedAssignments = [p1, p2, p3, d1, d2, n1, n2, n3];
+  const newAssignmentIds = new Set([n1.id, n2.id, n3.id]);
+  for (const a of publishedAssignments) {
+    const entries = rosters.filter(([group]) => group.courseId === a.courseId).flatMap(([group, list]) => list.map((st) => ({ group, st })));
+    for (const { group, st } of entries) {
+      if (namedIds.has(st.id) && !newAssignmentIds.has(a.id)) continue;
+      if (handwritten.has(`${a.id}:${st.id}`)) continue;
+      const steps = generateSteps(a, staffOfGroup.get(group.id)!);
+      if (steps.length > 0) stories.push({ assignment: a, student: st, steps });
+    }
+  }
+
   const colors = ['#4f46e5', '#059669', '#d97706', '#dc2626', '#0891b2'];
   const latestAllowed = Date.now() - 60 * 60 * 1000;
   let fileCounter = 0;
@@ -315,7 +479,7 @@ export async function loadDemoData(password: string) {
       .returning({ id: submissions.id });
     for (const step of story.steps) {
       if (step.kind === 'attempt') {
-        clock = Math.min(due - step.daysBeforeDue * DAY, latestAllowed);
+        clock = Math.min(step.delayHours !== undefined ? clock + step.delayHours * HOUR : due - (step.daysBeforeDue ?? 0) * DAY, latestAllowed);
         number += 1;
         const at = new Date(clock);
         const isLate = number === 1 && clock > due;
@@ -337,7 +501,7 @@ export async function loadDemoData(password: string) {
           .where(eq(submissions.id, thread.id));
         continue;
       }
-      clock = Math.min(clock + DAY / 2, latestAllowed);
+      clock = Math.min(clock + (step.delayHours ?? 12) * HOUR, latestAllowed);
       const at = new Date(clock);
       if (step.kind === 'feedback' || step.kind === 'internal') {
         await db.insert(submissionEvents).values({

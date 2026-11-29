@@ -10,14 +10,34 @@
     "detail": "status 307, 5893 bytes"
   },
   {
-    "name": "anonymous /admin/groups/2010b1af-a0e3-43c7-b2e1-ae8b40f0e92c leaks no student data",
+    "name": "anonymous /admin/groups/495dff4d-26f5-442b-aa6d-7a89c3b6f6c1 leaks no student data",
     "ok": true,
     "detail": "status 307, 6489 bytes"
+  },
+  {
+    "name": "anonymous /staff/courses/<id> is redirected and leaks nothing",
+    "ok": true,
+    "detail": "status 307, 6502 bytes"
+  },
+  {
+    "name": "anonymous /staff/groups/<id> is redirected and leaks nothing",
+    "ok": true,
+    "detail": "status 307, 6503 bytes"
   },
   {
     "name": "a student requesting /admin gets no dashboard data",
     "ok": true,
     "detail": "5405 bytes"
+  },
+  {
+    "name": "a student requesting /staff/courses/<id> is redirected and sees no names or pass rate",
+    "ok": true,
+    "detail": "status 307, 6506 bytes"
+  },
+  {
+    "name": "a student requesting /staff/groups/<id> is redirected and sees no names or pass rate",
+    "ok": true,
+    "detail": "status 307, 6507 bytes"
   },
   {
     "name": "admin lands on admin dashboard",
@@ -30,14 +50,59 @@
     "detail": ""
   },
   {
+    "name": "admin home shows the headline pass rate computed from the database",
+    "ok": true,
+    "detail": "page \"55%\", SQL 47/85 = 55%"
+  },
+  {
+    "name": "admin home links to both course pages",
+    "ok": true,
+    "detail": "/staff/courses/49b7db1f-f1c6-4f54-96bd-9c89c34420ff /staff/courses/a7067d10-bec9-46b6-8f9b-ecc0291e76fb"
+  },
+  {
+    "name": "admin home links to all four group pages",
+    "ok": true,
+    "detail": "4 distinct group links"
+  },
+  {
+    "name": "hovering a chart mark shows a tooltip with text",
+    "ok": true,
+    "detail": "توزيع الحلول حسب الحالة — مجتاز العدد 47 النسبة 45% اعتمد ال"
+  },
+  {
+    "name": "course link opens the course dashboard with its sections",
+    "ok": true,
+    "detail": "http://localhost:3000/staff/courses/49b7db1f-f1c6-4f54-96bd-9c89c34420ff"
+  },
+  {
+    "name": "group page progress map has one row per active student",
+    "ok": true,
+    "detail": "7 rows, SQL 7"
+  },
+  {
+    "name": "clicking a progress-map cell opens that submission",
+    "ok": true,
+    "detail": "http://localhost:3000/staff/submissions/85bb51f1-eeb3-456c-9932-ce239d567216"
+  },
+  {
+    "name": "group dashboard has no horizontal page scroll on a 390px phone",
+    "ok": true,
+    "detail": "scrollWidth 390, innerWidth 390"
+  },
+  {
+    "name": "student page shows the assignments map",
+    "ok": true,
+    "detail": ""
+  },
+  {
     "name": "course page shows real submission counts",
     "ok": true,
-    "detail": "الواجب 1: المتغيرات والشروط منتهي19 نوفمبر 2026، 9:13 ص5عرض الحلول"
+    "detail": "column \"10\", SQL 10"
   },
   {
     "name": "admin gets an invitation link",
     "ok": true,
-    "detail": "http://localhost:3000/invite/ByyIlJuiNSS…"
+    "detail": "http://localhost:3000/invite/M2rYR1dO7gU…"
   },
   {
     "name": "users page lists each supervisor's groups",
@@ -95,6 +160,41 @@
     "detail": ""
   },
   {
+    "name": "supervisor home shows the progress map of her group only",
+    "ok": true,
+    "detail": "8 rows, SQL 8, leaked names: none, leaked design titles: none"
+  },
+  {
+    "name": "supervisor can open her own group page",
+    "ok": true,
+    "detail": "status 200"
+  },
+  {
+    "name": "supervisor gets 404 for programming group B",
+    "ok": true,
+    "detail": "status 404"
+  },
+  {
+    "name": "supervisor gets 404 for design group A",
+    "ok": true,
+    "detail": "status 404"
+  },
+  {
+    "name": "supervisor gets 404 for design group B",
+    "ok": true,
+    "detail": "status 404"
+  },
+  {
+    "name": "supervisor gets 404 for the design course",
+    "ok": true,
+    "detail": "status 404"
+  },
+  {
+    "name": "supervisor course page (programming) is 200 and hides the other group",
+    "ok": true,
+    "detail": "status 200, contains لمى: false, فيصل: false, المجموعة ب: false"
+  },
+  {
     "name": "supervisor sees every attempt of the student (cumulative)",
     "ok": true,
     "detail": ""
@@ -126,6 +226,11 @@
   },
   {
     "name": "supervisor of another course cannot download the file",
+    "ok": true,
+    "detail": "status 404"
+  },
+  {
+    "name": "supervisor fahad gets 404 for the programming course page",
     "ok": true,
     "detail": "status 404"
   },

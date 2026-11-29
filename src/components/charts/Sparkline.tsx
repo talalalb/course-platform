@@ -49,7 +49,7 @@ export function Sparkline({
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       className="inline-block shrink-0 align-middle"
-      style={{ overflow: 'visible' }}
+      style={{ overflow: 'visible', maxWidth: '100%', height: 'auto' }}
       role={ariaLabel ? 'img' : undefined}
       aria-label={ariaLabel || undefined}
       aria-hidden={ariaLabel ? undefined : true}

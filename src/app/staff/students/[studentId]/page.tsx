@@ -2,11 +2,15 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { eq } from 'drizzle-orm';
+import { ChartTooltips } from '@/components/charts/ChartTooltips';
+import { StatusLegend } from '@/components/charts/Legend';
+import { StatusStrip } from '@/components/charts/ProgressMap';
 import { Badge, Card, EmptyState, PageHeader, StatCard, SubmissionStatusBadge, TableWrap } from '@/components/ui';
 import { requireRole } from '@/lib/auth/current-user';
 import { db } from '@/lib/db';
 import { users } from '@/lib/db/schema';
 import { formatDateTime, formatNumber, formatPercent } from '@/lib/format';
+import { buildProgressMap } from '@/lib/insights';
 import { computeStats, loadPairs } from '@/lib/metrics';
 import { isUuid } from '@/lib/validation';
 
@@ -39,7 +43,7 @@ export default async function StudentPerformancePage({
   for (const p of pairs) byCourse.set(p.courseId, [...(byCourse.get(p.courseId) ?? []), p]);
 
   return (
-    <>
+    <ChartTooltips>
       <PageHeader
         title={student.name}
         subtitle={
@@ -64,8 +68,16 @@ export default async function StudentPerformancePage({
           {[...byCourse.values()].map((rows) => {
             const first = rows[0];
             const withAssignments = rows.filter((r) => r.assignmentId);
+            const map = buildProgressMap(rows, now);
             return (
               <Card key={first.courseId} title={`${first.courseTitle} — ${first.groupName}`}>
+                {map.rows.length > 0 && map.assignments.length > 0 ? (
+                  <div className="mb-4 space-y-2">
+                    <h3 className="text-sm font-semibold text-gray-900">خريطة الواجبات</h3>
+                    <StatusStrip assignments={map.assignments} cells={map.rows[0].cells} />
+                    <StatusLegend />
+                  </div>
+                ) : null}
                 {withAssignments.length === 0 ? (
                   <EmptyState>لا توجد واجبات منشورة في هذه الدورة.</EmptyState>
                 ) : (
@@ -121,6 +133,6 @@ export default async function StudentPerformancePage({
           })}
         </div>
       )}
-    </>
+    </ChartTooltips>
   );
 }

@@ -147,6 +147,8 @@ export function InsightsSummary({
             values={attemptValues}
             accent={SERIES.attempts}
             accentLast={7}
+            width={200}
+            height={48}
             ariaLabel="عدد المحاولات اليومية خلال آخر 30 يوماً، والأيام السبعة الأخيرة مميّزة"
           />
           <div className="mt-1 text-[11px] text-gray-500">آخر 30 يوماً</div>
@@ -163,6 +165,8 @@ export function InsightsSummary({
             values={responseValues}
             accent={SERIES.responses}
             accentLast={7}
+            width={200}
+            height={48}
             ariaLabel="عدد ردود المشرفين اليومية خلال آخر 30 يوماً، والأيام السبعة الأخيرة مميّزة"
           />
           <div className="mt-1 text-[11px] text-gray-500">ردود المشرفين — آخر 30 يوماً</div>

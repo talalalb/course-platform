@@ -19,6 +19,20 @@
 - يستطيع المشرف **إغلاق المشاركة** لطالب في واجب (فلا يضيف محاولات) أو **فتحها** (حتى بعد انتهاء الموعد).
 - **الاجتياز** يغلق المشاركة تلقائياً، ويمكن إلغاؤه أو فتح المشاركة من جديد.
 
+### لوحات المتابعة البصرية
+
+لوحات للمدير والمشرفين فقط، وتتبع قواعد الرؤية نفسها: المشرف يرى مجموعاته فقط، والطالب لا يراها أبداً.
+
+- **اللوحة الرئيسية** (`/admin` للمدير: كل شيء، `/supervisor` للمشرف: مجموعاته فقط):
+  - نسبة الاجتياز الإجمالية مع شريط يوزّع الحلول على حالاتها، وعدد ما ينتظر المراجعة مقسّماً حسب مدة الانتظار، ومحاولات آخر 7 أيام مقارنةً بالأيام السبعة التي قبلها، وزمن الرد المعتاد (الوسيط بين رفع المحاولة وأول ردّ).
+  - للمدير: بطاقة لكل دورة ومقارنة بين المجموعات وجدول المشرفين (ما ينتظر كلاً منهم وزمن ردّه).
+  - للمشرف صاحب مجموعة إلى ثلاث: خريطة تقدّم كل مجموعة مباشرةً في الصفحة.
+  - نبض النشاط اليومي (محاولات الطلاب فوق الخط وردود المشرفين تحته، وعطلة نهاية الأسبوع مظللة)، وقائمة ما ينتظر المراجعة، وآخر النشاط، والطلاب الذين يحتاجون متابعة.
+- **صفحة الدورة** (`/staff/courses/…`): مسار التقدّم عبر الزمن (المستحق، المسلَّم، المجتاز)، وتقدّم كل واجب، وخريطة مصغّرة لكل مجموعة، وتوزيع عدد المحاولات حتى الاجتياز، وتوزيع الدرجات.
+- **صفحة المجموعة** (`/staff/groups/…`): خريطة التقدّم: صف لكل طالب وعمود لكل واجب، وفي كل خانة حالة الحل وعدد المحاولات، والضغط على الخانة يفتح صفحة حل ذلك الطالب.
+- **صفحة الطالب**: شريط يلخّص حالته في واجبات كل دورة.
+- الألوان واحدة في كل مكان: مجتاز (أخضر)، تمت المراجعة وبانتظار تحسين الطالب (أزرق)، بانتظار مراجعة المشرف (أصفر)، لم يُسلَّم (أحمر)، لم يحن موعده (رمادي). فُحصت الألوان لتبقى مميَّزة لمن لديهم عمى ألوان، ولا يعتمد أي رسم على اللون وحده: معه دائماً رقم أو رمز أو تسمية، وتفاصيل عند المرور بالمؤشر، وعرض بديل كجدول.
+
 ### من يرى ماذا
 
 | | الطالب صاحب الحل | مشرف مجموعته | مشرف مجموعة أخرى | طالب آخر | المدير |
@@ -125,8 +139,8 @@ docker compose exec -u root app chown -R node:node /app/storage
 ## الاختبارات
 
 ```bash
-npm test          # 64 اختباراً للصلاحيات والدعوات والرفع والحسابات (تحتاج قاعدة course_platform_test)
-npm run test:e2e  # 42 فحصاً في متصفح حقيقي للأدوار الثلاثة مع لقطات شاشة (يحتاج الموقع شغالاً وبيانات تجريبية)
+npm test          # 99 اختباراً للصلاحيات والدعوات والرفع والحسابات ولوحات المتابعة (تحتاج قاعدة course_platform_test)
+npm run test:e2e  # 63 فحصاً في متصفح حقيقي للأدوار الثلاثة مع لقطات شاشة (يحتاج الموقع شغالاً وبيانات تجريبية)
 ```
 
 ## غير موجود في هذه النسخة (يمكن إضافته لاحقاً)
@@ -138,7 +152,7 @@ npm run test:e2e  # 42 فحصاً في متصفح حقيقي للأدوار ال
 
 ## English summary
 
-Invite-only course platform prototype: admins, supervisors (1–2 per group) and students. Students upload PDF/image solutions; supervisors grade them. Grades and internal notes are visible to staff only; students see feedback and status. Admin and supervisor dashboards show student performance (scoped to the supervisor's own groups).
+Invite-only course platform prototype: admins, supervisors (1–2 per group) and students. Students upload PDF/image solutions; supervisors grade them. Grades and internal notes are visible to staff only; students see feedback and status. Admin and supervisor dashboards show student performance (scoped to the supervisor's own groups). Visual dashboards (charts, progress maps and activity feeds) are for staff only and follow the same visibility rules.
 
 Stack: Next.js 16 (App Router, server actions), React 19, TypeScript, PostgreSQL 16 + Drizzle ORM, Tailwind CSS 4, sharp and pdf-lib for upload checks. Files are stored on local disk behind a small storage interface (`src/lib/storage.ts`), referenced by key only, so moving to S3-compatible storage later does not touch the data. All access rules live in `src/lib/authz.ts`.
 

@@ -17,6 +17,8 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:3000';
 const PASSWORD = 'Demo@12345';
 const SHOTS = path.resolve('docs/screenshots');
 const results = [];
+// The students x assignments progress map (a <figure> labelled "خريطة التقدم: …"); other charts have their own tables.
+const PMAP = 'figure[aria-label^="خريطة التقدم:"] table';
 
 function check(name, condition, detail = '') {
   results.push({ name, ok: Boolean(condition), detail });
@@ -69,6 +71,18 @@ async function main() {
   const progGroupA = await one(
     `SELECT g.id FROM groups g JOIN courses c ON c.id = g.course_id WHERE c.title LIKE 'دورة أساسيات%' AND g.name = 'المجموعة أ'`,
   );
+  const progCourse = await one(`SELECT id FROM courses WHERE title LIKE 'دورة أساسيات%'`);
+  const designCourse = await one(`SELECT id FROM courses WHERE title LIKE 'دورة التصميم%'`);
+  const groupId = async (courseTitleLike, name) =>
+    (await one(`SELECT g.id FROM groups g JOIN courses c ON c.id = g.course_id WHERE c.title LIKE $1 AND g.name = $2`, [courseTitleLike, name])).id;
+  const progGroupB = { id: await groupId('دورة أساسيات%', 'المجموعة ب') };
+  const designGroupA = { id: await groupId('دورة التصميم%', 'المجموعة أ') };
+  const designGroupB = { id: await groupId('دورة التصميم%', 'المجموعة ب') };
+  const allGroupIds = [progGroupA.id, progGroupB.id, designGroupA.id, designGroupB.id];
+  const activeStudentsOfGroup = async (gid) =>
+    (await one(`SELECT count(*)::int AS n FROM group_students gs JOIN users u ON u.id = gs.student_id WHERE gs.group_id = $1 AND u.is_active`, [gid])).n;
+  const studentNamesOfGroup = async (gid) =>
+    (await db.query(`SELECT u.name FROM group_students gs JOIN users u ON u.id = gs.student_id WHERE gs.group_id = $1`, [gid])).rows.map((r) => r.name);
   const lamaSubmission = await one(
     `SELECT s.id FROM submissions s JOIN users u ON u.id = s.student_id WHERE u.email = 'lama@demo.test' LIMIT 1`,
   );
@@ -81,11 +95,25 @@ async function main() {
       const body = await res.text();
       check(`anonymous ${new URL(url).pathname} leaks no student data`, res.status() === 307 && !body.includes('حصة المطيري') && !body.includes('@demo.test'), `status ${res.status()}, ${body.length} bytes`);
     }
+    for (const url of [`${BASE}/staff/courses/${progCourse.id}`, `${BASE}/staff/groups/${progGroupA.id}`]) {
+      const res = await anon.request.get(url, { maxRedirects: 0 });
+      const body = await res.text();
+      check(`anonymous ${new URL(url).pathname.replace(/[0-9a-f-]{36}/, '<id>')} is redirected and leaks nothing`, res.status() === 307 && !body.includes('حصة المطيري') && !body.includes('سارة الدوسري') && !body.includes('نسبة الاجتياز') && !body.includes('@demo.test'), `status ${res.status()}, ${body.length} bytes`);
+    }
     await anon.close();
     const { context, page } = await login(browser, 'lama@demo.test');
     const res = await page.request.get(`${BASE}/admin`, { maxRedirects: 0 });
     const body = await res.text();
     check('a student requesting /admin gets no dashboard data', !body.includes('حصة المطيري') && !body.includes('متوسط الدرجات'), `${body.length} bytes`);
+    for (const url of [`${BASE}/staff/courses/${progCourse.id}`, `${BASE}/staff/groups/${progGroupA.id}`]) {
+      const r = await page.request.get(url, { maxRedirects: 0 });
+      const b = await r.text();
+      check(
+        `a student requesting ${new URL(url).pathname.replace(/[0-9a-f-]{36}/, '<id>')} is redirected and sees no names or pass rate`,
+        [303, 307].includes(r.status()) && !b.includes('حصة المطيري') && !b.includes('سارة الدوسري') && !b.includes('لمى السبيعي') && !b.includes('نسبة الاجتياز'),
+        `status ${r.status()}, ${b.length} bytes`,
+      );
+    }
     await context.close();
   }
 
@@ -97,13 +125,89 @@ async function main() {
     await shot(page, '01-admin-dashboard');
     const body = await page.textContent('body');
     check('admin dashboard shows group without supervisor', body.includes('بدون مشرف'));
+
+    // Headline pass rate: passed / (pairs - upcoming) over active students x published assignments of their course.
+    const passStats = await one(`
+      WITH pairs AS (
+        SELECT gs.student_id, a.id AS assignment_id, a.due_at
+        FROM group_students gs
+        JOIN users u ON u.id = gs.student_id AND u.is_active
+        JOIN groups g ON g.id = gs.group_id
+        JOIN assignments a ON a.course_id = g.course_id AND a.is_published
+      ), j AS (
+        SELECT p.due_at,
+               COALESCE(s.is_passed, false) AS passed,
+               EXISTS (SELECT 1 FROM submission_attempts sa WHERE sa.submission_id = s.id) AS has_attempt
+        FROM pairs p LEFT JOIN submissions s ON s.student_id = p.student_id AND s.assignment_id = p.assignment_id
+      )
+      SELECT count(*)::int AS total,
+             count(*) FILTER (WHERE NOT has_attempt AND due_at > now())::int AS upcoming,
+             count(*) FILTER (WHERE passed)::int AS passed
+      FROM j`);
+    const expectedRate = Math.round((passStats.passed / (passStats.total - passStats.upcoming)) * 100);
+    const headline = (await page.locator('section[aria-label="ملخص المتابعة"] .text-5xl').first().textContent()).trim();
+    check('admin home shows the headline pass rate computed from the database', headline === `${expectedRate}%`, `page "${headline}", SQL ${passStats.passed}/${passStats.total - passStats.upcoming} = ${expectedRate}%`);
+    const homeHrefs = await page.locator('a[href^="/staff/courses/"], a[href^="/staff/groups/"]').evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+    check('admin home links to both course pages', [progCourse.id, designCourse.id].every((id) => homeHrefs.includes(`/staff/courses/${id}`)), homeHrefs.filter((h) => h.includes('courses')).join(' '));
+    check('admin home links to all four group pages', allGroupIds.every((id) => homeHrefs.includes(`/staff/groups/${id}`)), `${new Set(homeHrefs.filter((h) => h.includes('groups'))).size} distinct group links`);
+    const mark = page.locator('[data-tip]').first();
+    await mark.scrollIntoViewIfNeeded();
+    await mark.hover();
+    const tooltip = page.locator('[role=tooltip]');
+    await tooltip.first().waitFor({ state: 'visible' });
+    check('hovering a chart mark shows a tooltip with text', (await tooltip.first().isVisible()) && (await tooltip.first().innerText()).trim().length > 0, (await tooltip.first().innerText()).replace(/\s+/g, ' ').slice(0, 60));
+    await page.mouse.move(0, 0);
+
+    // Follow the course link from the dashboard.
+    await page.locator(`a[href="/staff/courses/${progCourse.id}"]`).first().click();
+    await page.waitForURL(`**/staff/courses/${progCourse.id}`);
+    await page.getByText('مسار التقدّم').first().waitFor();
+    const courseText = await page.textContent('body');
+    check('course link opens the course dashboard with its sections', courseText.includes('مسار التقدّم') && courseText.includes('تقدّم الواجبات'), page.url());
+    await shot(page, '15-course-dashboard');
+
+    // Group dashboard: progress map rows = active students of the group.
+    await page.goto(`${BASE}/staff/groups/${progGroupA.id}`);
+    await page.locator(`${PMAP} tbody tr`).first().waitFor();
+    const mapRows = await page.locator(`${PMAP} tbody tr`).count();
+    const groupStudents = await activeStudentsOfGroup(progGroupA.id);
+    check('group page progress map has one row per active student', mapRows === groupStudents && mapRows > 0, `${mapRows} rows, SQL ${groupStudents}`);
+    await shot(page, '16-group-dashboard');
+    const cellLink = page.locator(`${PMAP} tbody td a[href^="/staff/submissions/"]`).first();
+    const cellHref = await cellLink.getAttribute('href');
+    await cellLink.click();
+    await page.waitForURL(/\/staff\/submissions\//);
+    check('clicking a progress-map cell opens that submission', page.url().endsWith(cellHref), page.url());
+
+    const phone = await login(browser, 'admin@demo.test', { width: 390, height: 844 });
+    await phone.page.goto(`${BASE}/staff/groups/${progGroupA.id}`);
+    await phone.page.locator(`${PMAP} tbody tr`).first().waitFor();
+    await phone.page.waitForLoadState('networkidle');
+    const widths = await phone.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+    check('group dashboard has no horizontal page scroll on a 390px phone', widths.scroll <= widths.inner, `scrollWidth ${widths.scroll}, innerWidth ${widths.inner}`);
+    await shot(phone.page, '17-group-dashboard-mobile');
+    await phone.context.close();
+
+    const saraUser = await one(`SELECT id FROM users WHERE email = 'sara@demo.test'`);
+    await page.goto(`${BASE}/staff/students/${saraUser.id}`);
+    check('student page shows the assignments map', (await page.textContent('body')).includes('خريطة الواجبات'));
+
     await page.goto(`${BASE}/admin/courses`);
     await shot(page, '02-admin-courses');
     await page.click('text=دورة أساسيات البرمجة');
     await page.waitForURL(/\/admin\/courses\//);
     await shot(page, '03-admin-course');
-    const hw1Row = await page.locator('tr', { hasText: 'الواجب 1' }).textContent();
-    check('course page shows real submission counts', /\b5\b/.test(hw1Row), hw1Row.replace(/\s+/g, ' ').slice(0, 80));
+    // "الحلول" column = submissions of the assignment that have at least one attempt (see admin/courses/[courseId]/page.tsx).
+    const hw1Expected = (
+      await one(
+        `SELECT count(*)::int AS n FROM submissions s JOIN assignments a ON a.id = s.assignment_id
+         WHERE a.course_id = $1 AND a.title LIKE 'الواجب 1%'
+           AND EXISTS (SELECT 1 FROM submission_attempts sa WHERE sa.submission_id = s.id)`,
+        [progCourse.id],
+      )
+    ).n;
+    const hw1Cells = await page.locator('tr', { hasText: 'الواجب 1' }).locator('td').allTextContents();
+    check('course page shows real submission counts', hw1Expected > 0 && hw1Cells[2]?.trim() === String(hw1Expected), `column "${hw1Cells[2]?.trim()}", SQL ${hw1Expected}`);
     await page.goto(`${BASE}/admin/groups/${progGroupA.id}`);
     await shot(page, '04-admin-group');
 
@@ -178,6 +282,36 @@ async function main() {
     await shot(page, '08-supervisor-dashboard');
     const body = await page.textContent('body');
     check('supervisor (group A only) does not see group B students', !body.includes('لمى السبيعي') && body.includes('سارة الدوسري'));
+    const nouraRows = await page.locator(`${PMAP} tbody tr`).count();
+    const nouraExpected = await activeStudentsOfGroup(progGroupA.id);
+    const otherNames = [...(await studentNamesOfGroup(progGroupB.id)), ...(await studentNamesOfGroup(designGroupA.id)), ...(await studentNamesOfGroup(designGroupB.id))];
+    const ownNames = await studentNamesOfGroup(progGroupA.id); // a student may be in several courses (e.g. عبدالله)
+    const leaked = otherNames.filter((n) => !ownNames.includes(n) && body.includes(n));
+    const designTitles = (await db.query(`SELECT title FROM assignments WHERE course_id = $1`, [designCourse.id])).rows.map((r) => r.title);
+    const leakedTitles = designTitles.filter((t) => body.includes(t));
+    check('supervisor home shows the progress map of her group only', nouraRows === nouraExpected && nouraRows > 0 && leaked.length === 0 && leakedTitles.length === 0, `${nouraRows} rows, SQL ${nouraExpected}, leaked names: ${leaked.join('، ') || 'none'}, leaked design titles: ${leakedTitles.join('، ') || 'none'}`);
+    const status = async (url) => (await page.request.get(url, { maxRedirects: 0 })).status();
+    const sg = await status(`${BASE}/staff/groups/${progGroupA.id}`);
+    check('supervisor can open her own group page', sg === 200, `status ${sg}`);
+    for (const [label, url] of [
+      ['programming group B', `${BASE}/staff/groups/${progGroupB.id}`],
+      ['design group A', `${BASE}/staff/groups/${designGroupA.id}`],
+      ['design group B', `${BASE}/staff/groups/${designGroupB.id}`],
+      ['the design course', `${BASE}/staff/courses/${designCourse.id}`],
+    ]) {
+      const st = await status(url);
+      check(`supervisor gets 404 for ${label}`, st === 404, `status ${st}`);
+    }
+    const courseRes = await page.request.get(`${BASE}/staff/courses/${progCourse.id}`, { maxRedirects: 0 });
+    const courseHtml = await courseRes.text();
+    check(
+      'supervisor course page (programming) is 200 and hides the other group',
+      courseRes.status() === 200 && !courseHtml.includes('لمى السبيعي') && !courseHtml.includes('فيصل الدوسري') && !courseHtml.includes('المجموعة ب'),
+      `status ${courseRes.status()}, contains لمى: ${courseHtml.includes('لمى السبيعي')}, فيصل: ${courseHtml.includes('فيصل الدوسري')}, المجموعة ب: ${courseHtml.includes('المجموعة ب')}`,
+    );
+    await page.goto(`${BASE}/staff/courses/${progCourse.id}`);
+    await shot(page, '18-supervisor-course');
+    await page.goto(`${BASE}/supervisor`);
 
     await page.goto(`${BASE}/staff/submissions/${pendingSara.id}`);
     const threadText = await page.textContent('body');
@@ -221,6 +355,8 @@ async function main() {
     const { context, page } = await login(browser, 'fahad@demo.test');
     const res = await page.request.get(`${BASE}/files/s/${saraFile.id}`);
     check('supervisor of another course cannot download the file', res.status() === 404, `status ${res.status()}`);
+    const fc = await page.request.get(`${BASE}/staff/courses/${progCourse.id}`, { maxRedirects: 0 });
+    check('supervisor fahad gets 404 for the programming course page', fc.status() === 404, `status ${fc.status()}`);
     await context.close();
   }
   {
@@ -243,8 +379,10 @@ async function main() {
     check('closed participation blocks new attempts', (await omar.page.textContent('body')).includes('أُغلقت المشاركة') && (await omar.page.locator('input[type=file]').count()) === 0);
     const khalid = await login(browser, 'khalid@demo.test');
     await khalid.page.goto(`${BASE}/staff/submissions/${omarClosed.id}`);
-    await khalid.page.click('text=فتح المشاركة 🔓');
-    await khalid.page.locator('text=إغلاق المشاركة 🔒').waitFor();
+    await khalid.page.click('button:has-text("فتح المشاركة 🔓")');
+    // The button flips to "close" only once the action has completed (the old timeline entry says "تم إغلاق المشاركة").
+    await khalid.page.locator('button:has-text("إغلاق المشاركة 🔒")').waitFor();
+    await khalid.page.locator('text=تم فتح المشاركة 🔓').first().waitFor();
     await omar.page.reload();
     check('opened participation allows a new attempt', (await omar.page.locator('input[type=file]').count()) === 1);
     await omar.context.close();

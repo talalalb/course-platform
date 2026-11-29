@@ -80,12 +80,12 @@ export default async function ThreadPage({ params }: { params: Promise<{ submiss
         <Badge>عدد المحاولات: {thread.attempts.length}</Badge>
         {submission.isPassed ? <Badge tone="green">مجتاز ✓</Badge> : null}
         {thread.attempts.length > 0 && submission.status === 'submitted' ? (
-          <Badge tone="blue">أحدث محاولة بانتظار المراجعة</Badge>
+          <Badge tone="amber">أحدث محاولة بانتظار المراجعة</Badge>
         ) : thread.attempts.length > 0 && !submission.isPassed ? (
-          <Badge tone="purple">تمت مراجعة أحدث محاولة</Badge>
+          <Badge tone="blue">تمت مراجعة أحدث محاولة</Badge>
         ) : null}
         {participation.ok ? <Badge tone="green">المشاركة مفتوحة</Badge> : <Badge tone="red">المشاركة مغلقة</Badge>}
-        {submission.isLate ? <Badge tone="amber">أول تسليم بعد الموعد</Badge> : null}
+        {submission.isLate ? <Badge tone="gray">أول تسليم بعد الموعد</Badge> : null}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">

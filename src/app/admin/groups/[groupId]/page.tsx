@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { and, asc, eq, gt, isNull, ne } from 'drizzle-orm';
 import { ActionForm, ConfirmButton, SubmitButton } from '@/components/forms';
-import { Badge, Card, EmptyState, PageHeader, TableWrap } from '@/components/ui';
+import { Badge, Card, EmptyState, LinkButton, PageHeader, TableWrap } from '@/components/ui';
 import { db } from '@/lib/db';
 import { courses, groupStudents, groupSupervisors, groups, invitations, users } from '@/lib/db/schema';
 import { formatDateTime } from '@/lib/format';
@@ -77,6 +77,7 @@ export default async function GroupPage({ params }: { params: Promise<{ groupId:
             → {course?.title}
           </Link>
         }
+        actions={<LinkButton href={'/staff/groups/' + groupId}>لوحة متابعة المجموعة</LinkButton>}
       />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
