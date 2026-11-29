@@ -10,7 +10,7 @@
     "detail": "status 307, 5893 bytes"
   },
   {
-    "name": "anonymous /admin/groups/b3adfca8-b5cd-478e-bf4c-86e7c75e0d7c leaks no student data",
+    "name": "anonymous /admin/groups/2010b1af-a0e3-43c7-b2e1-ae8b40f0e92c leaks no student data",
     "ok": true,
     "detail": "status 307, 6489 bytes"
   },
@@ -32,12 +32,12 @@
   {
     "name": "course page shows real submission counts",
     "ok": true,
-    "detail": "الواجب 1: المتغيرات والشروط منتهي19 نوفمبر 2026، 8:31 ص5عرض الحلول"
+    "detail": "الواجب 1: المتغيرات والشروط منتهي19 نوفمبر 2026، 9:13 ص5عرض الحلول"
   },
   {
     "name": "admin gets an invitation link",
     "ok": true,
-    "detail": "http://localhost:3000/invite/5DgTKqAGXsk…"
+    "detail": "http://localhost:3000/invite/ByyIlJuiNSS…"
   },
   {
     "name": "users page lists each supervisor's groups",
@@ -100,7 +100,7 @@
     "detail": ""
   },
   {
-    "name": "supervisor adds a note to the student and an internal note",
+    "name": "supervisor adds a note to the student and internal notes",
     "ok": true,
     "detail": ""
   },
@@ -135,7 +135,7 @@
     "detail": ""
   },
   {
-    "name": "student never sees the internal note or the grade",
+    "name": "student never sees the internal notes or the grade",
     "ok": true,
     "detail": ""
   },

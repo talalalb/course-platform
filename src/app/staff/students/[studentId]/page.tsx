@@ -84,7 +84,11 @@ export default async function StudentPerformancePage({
                       <tbody>
                         {withAssignments.map((r) => (
                           <tr key={r.assignmentId}>
-                            <td>{r.assignmentTitle}</td>
+                            <td>
+                              <Link className="link" href={`/staff/assignments/${r.assignmentId}`}>
+                                {r.assignmentTitle}
+                              </Link>
+                            </td>
                             <td className="text-xs">{formatDateTime(r.dueAt)}</td>
                             <td>
                               <SubmissionStatusBadge

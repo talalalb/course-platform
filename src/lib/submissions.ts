@@ -40,6 +40,9 @@ function assertStaff(actor: Actor) {
 
 export type ThreadState = { participation: Participation; isPassed: boolean; attemptCount: number };
 
+/** Upper bound on attempts per student and assignment (storage safety); staff can still open participation. */
+export const MAX_ATTEMPTS = 10;
+
 /**
  * May the student add an attempt now?
  * - Staff decisions win: closed = never, open = always.
@@ -56,6 +59,9 @@ export function canAddAttempt(
   if (thread?.participation === 'closed') return { ok: false, reason: 'أُغلقت المشاركة في هذا الواجب' };
   if (thread?.participation === 'open') return { ok: true, late: firstAttempt && pastDue };
   if (thread?.isPassed) return { ok: false, reason: 'تم اجتياز هذا الواجب' };
+  if (thread && thread.attemptCount >= MAX_ATTEMPTS) {
+    return { ok: false, reason: `وصلت للحد الأقصى (${MAX_ATTEMPTS} محاولات)؛ تواصل مع المشرف ليفتح لك المشاركة` };
+  }
   if (!firstAttempt) return { ok: true, late: false };
   if (pastDue && !assignment.allowLate) return { ok: false, reason: 'انتهى موعد التسليم' };
   return { ok: true, late: pastDue };
@@ -243,16 +249,6 @@ async function viewableThreadOrFail(staff: Actor, submissionId: string) {
   return row;
 }
 
-async function latestAttemptId(submissionId: string): Promise<string | null> {
-  const [latest] = await db
-    .select({ id: submissionAttempts.id })
-    .from(submissionAttempts)
-    .where(eq(submissionAttempts.submissionId, submissionId))
-    .orderBy(desc(submissionAttempts.number))
-    .limit(1);
-  return latest?.id ?? null;
-}
-
 /**
  * Adds a note on the attempt the reviewer was looking at. A note to the student marks the thread as reviewed,
  * unless a newer attempt arrived meanwhile (that one still waits for review).
@@ -264,18 +260,26 @@ export async function addStaffNote(
   const row = await viewableThreadOrFail(staff, input.submissionId);
   const body = input.body.trim();
   if (!body) throw new SubmissionError('اكتب الملاحظة أولاً');
-  const latest = await latestAttemptId(row.submission.id);
-  let attemptId = latest;
-  if (input.seenAttemptId && input.seenAttemptId !== latest) {
-    // Only accept an attempt of this same thread (the form field can be forged).
-    const [seen] = await db
+  await db.transaction(async (tx) => {
+    // Same row lock as addAttempt, so a note cannot race with a new upload.
+    await tx.select({ id: submissions.id }).from(submissions).where(eq(submissions.id, row.submission.id)).for('update');
+    const [latestRow] = await tx
       .select({ id: submissionAttempts.id })
       .from(submissionAttempts)
-      .where(and(eq(submissionAttempts.id, input.seenAttemptId), eq(submissionAttempts.submissionId, row.submission.id)))
+      .where(eq(submissionAttempts.submissionId, row.submission.id))
+      .orderBy(desc(submissionAttempts.number))
       .limit(1);
-    if (seen) attemptId = seen.id;
-  }
-  await db.transaction(async (tx) => {
+    const latest = latestRow?.id ?? null;
+    let attemptId = latest;
+    if (input.seenAttemptId && input.seenAttemptId !== latest) {
+      // Only accept an attempt of this same thread (the form field can be forged).
+      const [seen] = await tx
+        .select({ id: submissionAttempts.id })
+        .from(submissionAttempts)
+        .where(and(eq(submissionAttempts.id, input.seenAttemptId), eq(submissionAttempts.submissionId, row.submission.id)))
+        .limit(1);
+      if (seen) attemptId = seen.id;
+    }
     await tx.insert(submissionEvents).values({
       submissionId: row.submission.id,
       attemptId,
@@ -289,26 +293,43 @@ export async function addStaffNote(
   });
 }
 
-/** Marks the assignment as passed (or takes the pass back). Passing closes participation unless staff reopen it. */
+/**
+ * Marks the assignment as passed (or takes the pass back). A pass blocks new attempts unless staff open
+ * participation again; an earlier explicit "closed" decision is kept.
+ */
 export async function setPassed(
   staff: Actor,
   input: { submissionId: string; passed: boolean; seenAttemptId?: string | null },
 ): Promise<void> {
   const row = await viewableThreadOrFail(staff, input.submissionId);
-  const latest = await latestAttemptId(row.submission.id);
-  if (input.passed) {
-    if (!latest) throw new SubmissionError('لا توجد محاولة لاعتمادها');
-    if (input.seenAttemptId && input.seenAttemptId !== latest) {
-      throw new SubmissionError('وصلت محاولة جديدة من الطالب؛ حدّث الصفحة وراجعها قبل الاجتياز', 409);
-    }
-  }
-  if (row.submission.isPassed === input.passed) return;
   await db.transaction(async (tx) => {
+    const [current] = await tx.select().from(submissions).where(eq(submissions.id, row.submission.id)).for('update');
+    const [latestRow] = await tx
+      .select({ id: submissionAttempts.id })
+      .from(submissionAttempts)
+      .where(eq(submissionAttempts.submissionId, row.submission.id))
+      .orderBy(desc(submissionAttempts.number))
+      .limit(1);
+    const latest = latestRow?.id ?? null;
+    if (input.passed) {
+      if (!latest) throw new SubmissionError('لا توجد محاولة لاعتمادها');
+      if (input.seenAttemptId && input.seenAttemptId !== latest) {
+        throw new SubmissionError('وصلت محاولة جديدة من الطالب؛ حدّث الصفحة وراجعها قبل الاجتياز', 409);
+      }
+    }
+    if (current.isPassed === input.passed) return;
     await tx
       .update(submissions)
       .set(
         input.passed
-          ? { isPassed: true, passedAt: new Date(), passedBy: staff.id, status: 'reviewed', participation: 'default' }
+          ? {
+              isPassed: true,
+              passedAt: new Date(),
+              passedBy: staff.id,
+              status: 'reviewed',
+              // An "open" override would defeat the pass; a "closed" decision stays as it was.
+              ...(current.participation === 'open' ? { participation: 'default' as const } : {}),
+            }
           : { isPassed: false, passedAt: null, passedBy: null },
       )
       .where(eq(submissions.id, row.submission.id));

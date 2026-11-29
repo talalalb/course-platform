@@ -12,10 +12,25 @@ export type ActionState = {
 
 export const idleState: ActionState = { status: 'idle' };
 
-export function SubmitButton({ children, variant = 'primary', size, pendingText = 'جارٍ الحفظ…' }: { children: ReactNode; variant?: 'primary' | 'secondary' | 'danger'; size?: 'sm'; pendingText?: string }) {
+export function SubmitButton({
+  children,
+  variant = 'primary',
+  size,
+  pendingText = 'جارٍ الحفظ…',
+  name,
+  value,
+}: {
+  children: ReactNode;
+  variant?: 'primary' | 'secondary' | 'danger';
+  size?: 'sm';
+  pendingText?: string;
+  /** With name/value, the clicked button tells the action which choice was made. */
+  name?: string;
+  value?: string;
+}) {
   const { pending } = useFormStatus();
   return (
-    <button type="submit" disabled={pending} className={`btn btn-${variant} ${size === 'sm' ? 'btn-sm' : ''}`}>
+    <button type="submit" name={name} value={value} disabled={pending} className={`btn btn-${variant} ${size === 'sm' ? 'btn-sm' : ''}`}>
       {pending ? pendingText : children}
     </button>
   );

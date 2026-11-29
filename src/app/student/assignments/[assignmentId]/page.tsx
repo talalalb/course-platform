@@ -73,7 +73,7 @@ export default async function StudentAssignmentPage({ params }: { params: Promis
           {mine?.isPassed ? <Notice tone="success">أحسنت! اجتزت هذا الواجب ✓</Notice> : null}
 
           {attempts.length > 0 || (mine?.events.length ?? 0) > 0 ? (
-            <Card title={`محاولاتك وملاحظات المشرف (${attempts.length} محاولة)`}>
+            <Card title="محاولاتك وملاحظات المشرف">
               <Timeline attempts={attempts} events={mine?.events ?? []} audience="student" />
             </Card>
           ) : null}

@@ -185,14 +185,16 @@ async function main() {
     await shot(page, '09-supervisor-review');
 
     await page.fill('textarea[name=body]', 'حل ممتاز، أحسنتِ في تنظيم الحلقات.');
-    await page.check('input[name=visibility][value=student]');
-    await page.click('text=إضافة الملاحظة');
+    await page.click('button[name=visibility][value=student]');
     await page.locator('text=أُرسلت الملاحظة للطالب').waitFor();
+    // Two internal notes in a row: neither may reach the student.
     await page.fill('textarea[name=body]', 'ملاحظة سرية للمشرفين: تحسن واضح.');
-    await page.check('input[name=visibility][value=internal]');
-    await page.click('text=إضافة الملاحظة');
+    await page.click('button[name=visibility][value=internal]');
     await page.locator('text=أُضيفت الملاحظة الداخلية').waitFor();
-    check('supervisor adds a note to the student and an internal note', true);
+    await page.fill('textarea[name=body]', 'ملاحظة سرية ثانية للمشرفين.');
+    await page.click('button[name=visibility][value=internal]');
+    await page.locator('text=ملاحظة سرية ثانية للمشرفين.').waitFor();
+    check('supervisor adds a note to the student and internal notes', true);
 
     await page.fill('#grade', '150');
     await page.click('text=حفظ الدرجة');
@@ -203,7 +205,7 @@ async function main() {
     await page.locator('text=حُفظت الدرجة').waitFor();
 
     await page.click('text=وضع اجتياز ✓');
-    await page.locator('text=تم وضع الاجتياز').waitFor();
+    await page.locator('text=تم وضع الاجتياز ✓ وأُغلقت المشاركة').waitFor();
     await page.reload();
     const afterPass = await page.textContent('body');
     check('pass is recorded and participation closes', afterPass.includes('مجتاز') && afterPass.includes('فتح المشاركة'));
@@ -228,7 +230,7 @@ async function main() {
     await page.goto(`${BASE}/student/assignments/${hw2.id}`);
     const html = await page.content();
     check('student sees the pass and the supervisor note', html.includes('اجتزت هذا الواجب') && html.includes('أحسنتِ في تنظيم الحلقات'));
-    check('student never sees the internal note or the grade', !html.includes('ملاحظة سرية للمشرفين') && !html.includes('86 من') && !html.includes('"grade"'));
+    check('student never sees the internal notes or the grade', !html.includes('ملاحظة سرية') && !html.includes('86 من') && !html.includes('"grade"'));
     const text = await page.textContent('body');
     check('student sees both of their attempts', text.includes('المحاولة 1') && text.includes('المحاولة 2'));
     await shot(page, '11b-student-timeline');

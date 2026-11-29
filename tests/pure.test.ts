@@ -60,6 +60,11 @@ describe('who may add an attempt', () => {
   it('revisions are always allowed and never late', () => {
     expect(canAddAttempt(pastNoLate, t({ attemptCount: 1 }), now)).toEqual({ ok: true, late: false });
   });
+  it('caps the number of attempts unless staff open participation', () => {
+    expect(canAddAttempt(open, t({ attemptCount: 10 }), now).ok).toBe(false);
+    expect(canAddAttempt(open, t({ attemptCount: 9 }), now).ok).toBe(true);
+    expect(canAddAttempt(open, t({ attemptCount: 10, participation: 'open' }), now).ok).toBe(true);
+  });
   it('staff decisions and pass win', () => {
     expect(canAddAttempt(open, t({ participation: 'closed' }), now).ok).toBe(false);
     expect(canAddAttempt(pastNoLate, t({ participation: 'open' }), now)).toEqual({ ok: true, late: true });

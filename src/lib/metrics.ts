@@ -80,9 +80,11 @@ export async function loadPairs(scope: Scope, filters: { courseId?: string; stud
            a.id AS assignment_id, a.title AS assignment_title, a.due_at, a.max_score,
            s.id AS submission_id, COALESCE(att.cnt, 0) AS attempts, s.status, s.is_late, s.is_passed, s.participation,
            att.last_at AS submitted_at, s.grade,
-           (SELECT e.author_id FROM submission_events e
-             WHERE e.submission_id = s.id AND e.kind IN ('feedback', 'passed')
-             ORDER BY e.created_at DESC LIMIT 1) AS reviewed_by
+           COALESCE(
+             (SELECT e.author_id FROM submission_events e
+               WHERE e.submission_id = s.id AND e.kind IN ('feedback', 'passed')
+               ORDER BY e.created_at DESC LIMIT 1),
+             s.graded_by) AS reviewed_by
     FROM group_students gs
     JOIN groups g ON g.id = gs.group_id
     JOIN courses c ON c.id = gs.course_id

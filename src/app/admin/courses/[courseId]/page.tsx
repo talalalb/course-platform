@@ -34,7 +34,7 @@ export default async function CoursePage({ params }: { params: Promise<{ courseI
       title: assignments.title,
       dueAt: assignments.dueAt,
       isPublished: assignments.isPublished,
-      submitted: sql<number>`(SELECT count(*)::int FROM submissions s WHERE s.assignment_id = assignments.id)`,
+      submitted: sql<number>`(SELECT count(*)::int FROM submissions s WHERE s.assignment_id = assignments.id AND EXISTS (SELECT 1 FROM submission_attempts sa WHERE sa.submission_id = s.id))`,
     })
     .from(assignments)
     .where(eq(assignments.courseId, courseId))

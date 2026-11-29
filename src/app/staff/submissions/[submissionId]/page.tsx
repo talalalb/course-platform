@@ -78,11 +78,10 @@ export default async function ThreadPage({ params }: { params: Promise<{ submiss
 
       <div className="mb-6 flex flex-wrap items-center gap-2 text-sm">
         <Badge>عدد المحاولات: {thread.attempts.length}</Badge>
-        {submission.isPassed ? (
-          <Badge tone="green">مجتاز ✓</Badge>
-        ) : thread.attempts.length > 0 && submission.status === 'submitted' ? (
+        {submission.isPassed ? <Badge tone="green">مجتاز ✓</Badge> : null}
+        {thread.attempts.length > 0 && submission.status === 'submitted' ? (
           <Badge tone="blue">أحدث محاولة بانتظار المراجعة</Badge>
-        ) : thread.attempts.length > 0 ? (
+        ) : thread.attempts.length > 0 && !submission.isPassed ? (
           <Badge tone="purple">تمت مراجعة أحدث محاولة</Badge>
         ) : null}
         {participation.ok ? <Badge tone="green">المشاركة مفتوحة</Badge> : <Badge tone="red">المشاركة مغلقة</Badge>}
@@ -90,30 +89,25 @@ export default async function ThreadPage({ params }: { params: Promise<{ submiss
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+        <div className="space-y-6 lg:col-span-2">
           <Card title="تطور الحل">
             <Timeline attempts={thread.attempts} events={thread.events} audience="staff" />
           </Card>
-        </div>
-
-        <div className="space-y-6">
-          <Card title="إضافة ملاحظة">
+          <Card title={latest ? `إضافة ملاحظة على المحاولة ${latest.number}` : 'إضافة ملاحظة'}>
             {latest ? (
               <ActionForm action={addNoteAction} className="space-y-3" resetOnSuccess>
                 <input type="hidden" name="submissionId" value={submission.id} />
                 <input type="hidden" name="seenAttemptId" value={latest.id} />
-                <textarea name="body" className="field" rows={5} maxLength={5000} required aria-label="نص الملاحظة" placeholder={`ملاحظتك على المحاولة ${latest.number}`} />
-                <fieldset className="space-y-1 text-sm">
-                  <label className="flex items-center gap-2">
-                    <input type="radio" name="visibility" value="student" defaultChecked className="h-4 w-4" />
-                    ملاحظة للطالب <Badge tone="green">يراها الطالب</Badge>
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input type="radio" name="visibility" value="internal" className="h-4 w-4" />
-                    ملاحظة داخلية <Badge tone="amber">للإدارة والمشرفين فقط</Badge>
-                  </label>
-                </fieldset>
-                <SubmitButton>إضافة الملاحظة</SubmitButton>
+                <textarea name="body" className="field" rows={4} maxLength={5000} required aria-label="نص الملاحظة" placeholder="اكتب ملاحظتك هنا" />
+                {/* Two explicit buttons: the choice is made at every save, so an internal note can never go to the student by mistake. */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <SubmitButton name="visibility" value="student" pendingText="جارٍ الإرسال…">
+                    إرسال للطالب
+                  </SubmitButton>
+                  <SubmitButton name="visibility" value="internal" variant="secondary">
+                    حفظ كملاحظة داخلية (لا يراها الطالب)
+                  </SubmitButton>
+                </div>
               </ActionForm>
             ) : (
               <p className="text-sm text-gray-500">لم يرفع الطالب أي محاولة بعد.</p>
@@ -128,7 +122,9 @@ export default async function ThreadPage({ params }: { params: Promise<{ submiss
                 <input type="hidden" name="passed" value={submission.isPassed ? 'false' : 'true'} />
                 <input type="hidden" name="seenAttemptId" value={latest.id} />
                 {submission.isPassed ? (
-                  <Notice tone="success">مجتاز منذ {formatDateTime(submission.passedAt)}. المشاركة مغلقة ما لم تفتحها.</Notice>
+                  <Notice tone="success">
+                    مجتاز منذ {formatDateTime(submission.passedAt)}.{participation.ok ? ' المشاركة مفتوحة الآن لمحاولات إضافية.' : ' المشاركة مغلقة ما لم تفتحها.'}
+                  </Notice>
                 ) : (
                   <p className="text-sm text-gray-600">يعتمد المحاولة {latest.number} ويغلق المشاركة. يرى الطالب أنه اجتاز الواجب.</p>
                 )}
@@ -140,7 +136,9 @@ export default async function ThreadPage({ params }: { params: Promise<{ submiss
               <p className="text-sm text-gray-500">يتاح بعد أول محاولة.</p>
             )}
           </Card>
+        </div>
 
+        <div className="space-y-6">
           <Card title="المشاركة">
             <p className="mb-3 text-sm text-gray-600">
               {participation.ok ? 'يستطيع الطالب إضافة محاولات جديدة الآن.' : `لا يستطيع الطالب إضافة محاولات: ${participation.reason}`}

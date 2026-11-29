@@ -125,7 +125,7 @@ docker compose exec -u root app chown -R node:node /app/storage
 ## الاختبارات
 
 ```bash
-npm test          # 60 اختباراً للصلاحيات والدعوات والرفع والحسابات (تحتاج قاعدة course_platform_test)
+npm test          # 64 اختباراً للصلاحيات والدعوات والرفع والحسابات (تحتاج قاعدة course_platform_test)
 npm run test:e2e  # 42 فحصاً في متصفح حقيقي للأدوار الثلاثة مع لقطات شاشة (يحتاج الموقع شغالاً وبيانات تجريبية)
 ```
 

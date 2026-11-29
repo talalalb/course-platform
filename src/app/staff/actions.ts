@@ -25,7 +25,7 @@ const optionalUuid = z
 const noteSchema = z.object({
   submissionId: uuidField,
   body: z.string().trim().min(1, 'اكتب الملاحظة أولاً').max(5000, 'الملاحظة طويلة جداً'),
-  visibility: z.enum(['student', 'internal']),
+  visibility: z.enum(['student', 'internal'], { message: 'اختر لمن الملاحظة' }),
   seenAttemptId: optionalUuid,
 });
 
@@ -35,7 +35,8 @@ export async function addNoteAction(_prev: ActionState, formData: FormData): Pro
   const parsed = noteSchema.safeParse({
     submissionId: str(formData, 'submissionId'),
     body: str(formData, 'body'),
-    visibility: str(formData, 'visibility') || 'student',
+    // No default: a note is shown to the student only when that button was explicitly used.
+    visibility: str(formData, 'visibility'),
     seenAttemptId: str(formData, 'seenAttemptId'),
   });
   if (!parsed.success) return { status: 'error', message: parsed.error.issues[0]?.message ?? 'بيانات غير صحيحة' };

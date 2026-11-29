@@ -4,13 +4,14 @@ import type { AttemptView, EventView } from '@/lib/submissions';
 
 type Item = { at: Date; attempt?: AttemptView; event?: EventView };
 
+// Gender-neutral wording ("تم ...") so it reads correctly for every staff member.
 const EVENT_TEXT: Record<EventView['kind'], string> = {
   feedback: 'ملاحظة للطالب',
   internal: 'ملاحظة داخلية',
-  passed: 'وضع الاجتياز ✓',
-  unpassed: 'ألغى الاجتياز',
-  closed: 'أغلق المشاركة 🔒',
-  opened: 'فتح المشاركة 🔓',
+  passed: 'تم وضع الاجتياز ✓',
+  unpassed: 'تم إلغاء الاجتياز',
+  closed: 'تم إغلاق المشاركة 🔒',
+  opened: 'تم فتح المشاركة 🔓',
 };
 
 function AttemptCard({ attempt, isLatest, showImagesInline }: { attempt: AttemptView; isLatest: boolean; showImagesInline: boolean }) {
@@ -82,7 +83,7 @@ function AttemptCard({ attempt, isLatest, showImagesInline }: { attempt: Attempt
   );
 }
 
-function EventCard({ event, audience }: { event: EventView; audience: 'staff' | 'student' }) {
+function EventCard({ event, audience, attemptNumber }: { event: EventView; audience: 'staff' | 'student'; attemptNumber?: number }) {
   const author = event.authorName ?? (audience === 'student' ? 'المشرف' : '—');
   if (event.kind === 'feedback' || event.kind === 'internal') {
     const internal = event.kind === 'internal';
@@ -97,7 +98,10 @@ function EventCard({ event, audience }: { event: EventView; audience: 'staff' | 
               <span className="font-normal text-gray-500">— ملاحظات المشرف</span>
             )}
           </span>
-          <span className="text-xs text-gray-500">{formatDateTime(event.createdAt)}</span>
+          <span className="text-xs text-gray-500">
+            {attemptNumber ? `على المحاولة ${attemptNumber} · ` : ''}
+            {formatDateTime(event.createdAt)}
+          </span>
         </div>
         <p className="whitespace-pre-wrap leading-7 text-gray-800">{event.body}</p>
       </div>
@@ -107,7 +111,7 @@ function EventCard({ event, audience }: { event: EventView; audience: 'staff' | 
   return (
     <div className={`flex flex-wrap items-center justify-center gap-2 text-xs ${tone}`}>
       <span className="font-semibold">
-        {author} {EVENT_TEXT[event.kind]}
+        {EVENT_TEXT[event.kind]} — {author}
       </span>
       <span className="text-gray-400">{formatDateTime(event.createdAt)}</span>
     </div>
@@ -129,15 +133,17 @@ export function Timeline({
     ...events.map((e) => ({ at: e.createdAt, event: e })),
   ].sort((x, y) => x.at.getTime() - y.at.getTime());
   const latestId = attempts.at(-1)?.id;
+  const numberOf = new Map(attempts.map((a) => [a.id, a.number]));
   if (items.length === 0) return <p className="text-sm text-gray-500">لا توجد محاولات بعد.</p>;
   return (
     <ol className="space-y-4">
       {items.map((item) => (
         <li key={item.attempt?.id ?? item.event?.id}>
           {item.attempt ? (
-            <AttemptCard attempt={item.attempt} isLatest={item.attempt.id === latestId} showImagesInline={audience === 'staff' || item.attempt.id === latestId} />
+            // Older attempts show thumbnails (click to enlarge) so the latest one stays close to the review actions.
+            <AttemptCard attempt={item.attempt} isLatest={item.attempt.id === latestId} showImagesInline={item.attempt.id === latestId} />
           ) : item.event ? (
-            <EventCard event={item.event} audience={audience} />
+            <EventCard event={item.event} audience={audience} attemptNumber={item.event.attemptId ? numberOf.get(item.event.attemptId) : undefined} />
           ) : null}
         </li>
       ))}

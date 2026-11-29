@@ -132,6 +132,30 @@ describe('staff notes, pass and grade', () => {
     expect(res.number).toBe(3);
   });
 
+  it('passing and un-passing keeps an explicit "closed" decision', async () => {
+    await setParticipation(as(w.s1), { assignmentId: w.hwA.id, studentId: w.alice.id, state: 'closed' });
+    await setPassed(as(w.s1), { submissionId: w.aliceA.id, passed: true });
+    await setPassed(as(w.s1), { submissionId: w.aliceA.id, passed: false });
+    expect((await thread(w.aliceA.id))?.participation).toBe('closed');
+    await expect(addAttempt({ student: as(w.alice), assignmentId: w.hwA.id, files: [file()], note: '' })).rejects.toThrow(/أُغلقت/);
+  });
+
+  it('passing resets an "open" override so the pass blocks new attempts', async () => {
+    await setParticipation(as(w.s1), { assignmentId: w.hwA.id, studentId: w.alice.id, state: 'open' });
+    await setPassed(as(w.s1), { submissionId: w.aliceA.id, passed: true });
+    expect((await thread(w.aliceA.id))?.participation).toBe('default');
+    await expect(addAttempt({ student: as(w.alice), assignmentId: w.hwA.id, files: [file()], note: '' })).rejects.toThrow(/اجتياز/);
+  });
+
+  it('passing twice records a single pass event', async () => {
+    await Promise.all([
+      setPassed(as(w.s1), { submissionId: w.aliceA.id, passed: true }),
+      setPassed(as(w.s2), { submissionId: w.aliceA.id, passed: true }),
+    ]);
+    const passes = (await db.select().from(submissionEvents).where(eq(submissionEvents.submissionId, w.aliceA.id))).filter((e) => e.kind === 'passed');
+    expect(passes).toHaveLength(1);
+  });
+
   it('grades are optional, bounded and staff-only', async () => {
     await setGrade(as(w.s2), { submissionId: w.bobA.id, grade: 88.555 });
     expect((await thread(w.bobA.id))?.grade).toBe(88.56);

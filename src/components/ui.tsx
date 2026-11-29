@@ -107,20 +107,22 @@ export function SubmissionStatusBadge({
   now?: Date;
   audience?: 'staff' | 'student';
 }) {
-  if (isPassed) return <Badge tone="green">مجتاز ✓</Badge>;
+  if (isPassed) {
+    // A passed assignment that staff reopened can still have a new attempt waiting.
+    return attempts > 0 && status === 'submitted' ? (
+      <span className="inline-flex flex-wrap gap-1">
+        <Badge tone="green">مجتاز ✓</Badge>
+        <Badge tone="blue">محاولة جديدة بانتظار المراجعة</Badge>
+      </span>
+    ) : (
+      <Badge tone="green">مجتاز ✓</Badge>
+    );
+  }
   if (attempts > 0) {
     const late = isLate ? <Badge tone="amber">متأخر</Badge> : null;
-    if (status === 'submitted') {
-      return (
-        <span className="inline-flex flex-wrap gap-1">
-          <Badge tone="blue">{audience === 'student' ? 'بانتظار المراجعة' : 'بانتظار المراجعة'}</Badge>
-          {late}
-        </span>
-      );
-    }
     return (
       <span className="inline-flex flex-wrap gap-1">
-        <Badge tone="purple">{audience === 'student' ? 'وصلتك ملاحظات' : 'تمت المراجعة'}</Badge>
+        {status === 'submitted' ? <Badge tone="blue">بانتظار المراجعة</Badge> : <Badge tone="purple">تمت المراجعة</Badge>}
         {late}
       </span>
     );
